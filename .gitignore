@@ -12,3 +12,6 @@ test-shots/
 # Editor and OS leftovers
 .DS_Store
 *.swp
+
+# The screenshots are documentation, not project resources (docs/.gdignore keeps Godot out)
+docs/*.import
