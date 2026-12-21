@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.6
+
+- Setting `MsdfText.effect_time` while the tree is paused moves the light effects, as the documentation said it would. The
+  time reached the shader only from `_process`, which does not run while the tree is paused, so a time set then was never
+  drawn. Now setting it hands it to the material of every text with an effect at once, inside a soft mask too.
+- The effects' clock moves by each frame's delta instead of following the wall clock, so it follows `Engine.time_scale`,
+  and after a pause or a time set by the game it goes on from where it was rather than jumping ahead. It moves once a
+  frame however many texts have an effect, and a time the game sets in a frame stands for that frame.
+- A text that takes a new material, such as one with an effect made while the tree is paused, starts at the current
+  time rather than at 0.
+
 ## 0.1.5
 
 - `MsdfFont.atlas_size`, 1024 by default: the font gets one atlas page of that size before any letter is baked. Godot

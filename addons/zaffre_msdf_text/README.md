@@ -50,7 +50,7 @@ get_text_size()              # the size the text took, after the last build
 get_link_rects(id)           # where a link is, as rectangles
 link_at(point)               # the id of the link under a point, or ""
 MsdfText.refresh_all()       # build every text again, after changing a shared sheet
-MsdfText.effect_time         # set it every frame to keep the light moving while the tree is paused
+MsdfText.effect_time         # the effects' clock in seconds; stops while the tree is paused, and can be set at any time
 ```
 
 ## Tags

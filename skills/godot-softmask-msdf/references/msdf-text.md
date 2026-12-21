@@ -75,7 +75,7 @@ text.get_text_size()         # the size the text took, after the last build
 text.get_link_rects(id)      # Array[Rect2] of where a link is; empty when there is no such link
 text.link_at(point)          # the id of the link under a point in this node's space, or ""
 MsdfText.refresh_all()       # build every text again
-MsdfText.effect_time         # static float; set it every frame to keep the light moving while paused
+MsdfText.effect_time         # static float, the effects' clock in seconds: moves by each frame's delta, stops while the tree is paused, and can be set at any time
 ```
 
 Shadow quads are drawn before the face quads, so a shadow never falls over a letter of the same text. `modulate` fades the face, the outline and the shadow alike.

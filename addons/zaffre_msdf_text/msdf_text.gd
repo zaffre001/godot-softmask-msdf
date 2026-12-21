@@ -154,7 +154,7 @@ enum Writing {
 @export var effect: Effect = Effect.NONE:
 	set(value):
 		effect = value
-		set_process(effect != Effect.NONE)
+		_update_clock()
 		_mark_dirty()
 ## How far the light reaches outside the letters, in pixels. 0 fills only the inside.
 @export_range(0.0, 64.0, 0.1, "or_greater") var glow_width: float = 0.0:
@@ -169,9 +169,20 @@ enum Writing {
 ## The atlas the last text drew from. Underlines and pictures need no atlas, and a text made of nothing else draws them with
 ## this one, so it can still share a draw call with the texts beside it.
 static var _last_atlas := RID()
-## The time the light effects are drawn at. Set it every frame to keep them moving while the tree is paused.
-static var effect_time: float = 0.0
 static var _live: Array[MsdfText] = []
+## The texts in the tree that have a light effect, so the clock reaches their materials without a look at every text.
+static var _clocked: Dictionary = {}
+## The process frame in which [member effect_time] last moved, so it moves once a frame however many texts run.
+static var _clock_frame := -1
+## The time in seconds the light effects are drawn at, shared by every text. It moves on by each frame's delta while texts
+## with an effect run, so it follows [member Engine.time_scale] and stops while the tree is paused. Set it to put the
+## effects at any time: every text with an effect is drawn at it from then on, paused or not, and the clock goes on from
+## there. To keep the effects moving while the tree is paused, add to it from a node whose [member Node.process_mode] is Always.
+static var effect_time: float = 0.0:
+	set(value):
+		effect_time = value
+		_clock_frame = Engine.get_process_frames()
+		_send_effect_time()
 
 var _dirty := true
 ## The last set of numbers warned about, so one text does not warn on every build.
@@ -192,14 +203,16 @@ func _init() -> void:
 func _enter_tree() -> void:
 	if not _live.has(self):
 		_live.append(self)
+	_update_clock()
 	_mark_dirty()
 
 func _ready() -> void:
 	# Godot turns processing on for every node with a _process; only a light effect needs the clock
-	set_process(effect != Effect.NONE)
+	_update_clock()
 
 func _exit_tree() -> void:
 	_live.erase(self)
+	_clocked.erase(self)
 	Materials.sweep()
 
 func _notification(what: int) -> void:
@@ -225,14 +238,29 @@ static func refresh_all() -> void:
 		if is_instance_valid(node):
 			node._mark_dirty()
 
-func _process(_delta: float) -> void:
-	if effect == Effect.NONE:
-		return
-	if not Engine.is_editor_hint():
-		effect_time = float(Time.get_ticks_msec()) * 0.001
-	var current := material
-	if current is ShaderMaterial:
-		(current as ShaderMaterial).set_shader_parameter("msdf_effect_time", effect_time)
+## Only a text with a light effect processes, to move the clock, and not in the editor, where the effects hold still.
+func _update_clock() -> void:
+	var clocked := effect != Effect.NONE and is_inside_tree()
+	if clocked:
+		_clocked[self] = true
+	else:
+		_clocked.erase(self)
+	set_process(clocked and not Engine.is_editor_hint())
+
+func _process(delta: float) -> void:
+	# The first text to run in a frame moves the clock for all of them. If the game set effect_time this frame, that stands
+	if _clock_frame != Engine.get_process_frames():
+		effect_time += delta
+
+## Hands the clock to the material of every text with an effect, once each: the material it draws with, which a soft mask
+## may have swapped for a copy of its own, and the one this addon made, which later copies are taken from.
+static func _send_effect_time() -> void:
+	var done := {}
+	for node: MsdfText in _clocked:
+		for used: Material in [node.material, node._material]:
+			if used is ShaderMaterial and not done.has(used):
+				done[used] = true
+				(used as ShaderMaterial).set_shader_parameter("msdf_effect_time", effect_time)
 
 func _get_minimum_size() -> Vector2:
 	if _dirty:
@@ -310,6 +338,9 @@ func _sync_material() -> void:
 	if _material == wanted:
 		return
 	_material = wanted
+	# A material made just now starts at time 0, and the clock may not move again soon: the tree may be paused
+	if effect != Effect.NONE:
+		wanted.set_shader_parameter("msdf_effect_time", effect_time)
 	# Only replace a material this addon made, so a mask variant or a material of the user's own is left alone
 	if material == null or (material is ShaderMaterial and material.has_meta("zf_msdf_text")):
 		material = wanted

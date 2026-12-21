@@ -96,7 +96,7 @@ So **never raise `pixel_range` past what the effects on that font actually need*
 - **Letters look soft at small sizes.** Raise `msdf_size` so a small busy letter keeps more of its shape, or use a bitmap-hinted font for body text.
 - **Edges look stepped on big text, with only a few greys in them.** `pixel_range` is wider than that font's effects need. Check `font.edge_step(font_size)`: under about 0.1 px is smooth, 0.25 px is visibly stepped.
 - **Tags appear in player-typed text.** Set `rich_text = false`.
-- **Effects freeze while the tree is paused.** Set `MsdfText.effect_time` every frame to keep them moving.
+- **Effects freeze while the tree is paused.** Their clock, `MsdfText.effect_time`, moves only while texts process. To keep them moving, add the frame's delta to it from a node whose `process_mode` is `PROCESS_MODE_ALWAYS`; a time set while paused shows at once.
 - **A style sheet edit does not show.** Call `MsdfText.refresh_all()` after changing a shared `MsdfStyleSheet` or `MsdfSpriteSheet` while texts are on screen.
 - **Liquid glass is dark or streaked at one edge.** It bends what was drawn before it; at the edge of the screen there is nothing to bend, so it repeats the last row. Move it in, or put the background behind it further out.
 - **`SoftMask` or `MsdfText` is "not declared in the current scope".** The project has not been imported since the addon was added. Run `godot --path . --headless --import`.

@@ -59,6 +59,7 @@ func _run_all() -> void:
 	await _test_modulate_fades_everything()
 	await _test_outline_changes_without_layout()
 	await _test_text_is_masked()
+	await _test_effect_clock()
 
 # --- the harness ---------------------------------------------------------------------------------------------------------
 
@@ -933,3 +934,80 @@ func _test_text_is_masked() -> void:
 			inside.material != null and inside.material.has_meta("zf_soft_mask"))
 	_check("mask + text: a text outside any mask keeps its plain one",
 			free.material != null and not free.material.has_meta("zf_soft_mask"))
+
+## The light effects share one clock. It moves with the tree, stops while the tree is paused, and takes a time the game sets,
+## paused or not, for texts inside a soft mask as well, whose material is the mask's copy.
+func _test_effect_clock() -> void:
+	_clear()
+	var mask := SoftMask.new()
+	mask.position = Vector2(40, 40)
+	mask.size = Vector2(500, 110)
+	mask.radius = 0.0
+	_stage.add_child(mask)
+	var font := _font("res://demo/fonts/LevelUp-Bold.ttf")
+	var texts: Array[MsdfText] = []
+	for i in 2:
+		var node := MsdfText.new()
+		node.font = font
+		node.text = "AURORA"
+		node.font_size = 80.0
+		node.effect = MsdfText.Effect.AURORA
+		node.autowrap = false
+		node.size = Vector2(500, 110)
+		if i == 0:
+			mask.add_child(node)
+		else:
+			node.position = Vector2(40, 180)
+			_stage.add_child(node)
+		texts.append(node)
+	await _render()
+	var started := MsdfText.effect_time
+	await _render()
+	_check("text: the light effects move with the tree's clock", MsdfText.effect_time > started,
+			"%.3f, then %.3f" % [started, MsdfText.effect_time])
+
+	get_tree().paused = true
+	var frozen := MsdfText.effect_time
+	var before := await _render("effect_paused")
+	_check("text: and stop while the tree is paused", MsdfText.effect_time == frozen,
+			"%.3f, then %.3f" % [frozen, MsdfText.effect_time])
+	MsdfText.effect_time = frozen + 4.0
+	var after := await _render("effect_set_while_paused")
+	var times := []
+	for node in texts:
+		times.append(_effect_time_of(node))
+	var changed := [0, 0]
+	for y in range(40, 290):
+		for x in range(40, 540):
+			var a := before.get_pixel(x, y)
+			var b := after.get_pixel(x, y)
+			if absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) > 0.1:
+				changed[0 if y < 150 else 1] += 1
+	_check("text: a time set while paused reaches every text, masked or not",
+			is_equal_approx(times[0], frozen + 4.0) and is_equal_approx(times[1], frozen + 4.0)
+			and texts[0].material.has_meta("zf_soft_mask"), "times %s, wanted %.3f" % [str(times), frozen + 4.0])
+	_check("text: and they are drawn at it", changed[0] > 500 and changed[1] > 500,
+			"%d pixels changed in the mask, %d outside" % changed)
+	# A look no text had before, so a material made now, while nothing moves the clock
+	var late := MsdfText.new()
+	late.font = font
+	late.text = "LATE"
+	late.effect = MsdfText.Effect.HOLOGRAM
+	late.glow_width = 1.5
+	late.position = Vector2(600, 180)
+	_stage.add_child(late)
+	await _render()
+	var late_time := _effect_time_of(late)
+	_check("text: a text given an effect while paused starts at the clock's time", is_equal_approx(late_time, frozen + 4.0),
+			"%.3f, wanted %.3f" % [late_time, frozen + 4.0])
+	get_tree().paused = false
+	MsdfText.effect_time = 100.0
+	await _render()
+	_check("text: the clock goes on from a time the game set", MsdfText.effect_time > 100.0
+			and MsdfText.effect_time < 101.0, "%.3f" % MsdfText.effect_time)
+
+## The time a text's material draws its effect at, or -1 when it was never given one.
+func _effect_time_of(node: MsdfText) -> float:
+	var shader_material := node.material as ShaderMaterial
+	var value: Variant = shader_material.get_shader_parameter("msdf_effect_time") if shader_material != null else null
+	return float(value) if value != null else -1.0
