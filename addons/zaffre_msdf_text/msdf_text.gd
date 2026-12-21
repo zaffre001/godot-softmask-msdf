@@ -154,6 +154,7 @@ enum Writing {
 @export var effect: Effect = Effect.NONE:
 	set(value):
 		effect = value
+		set_process(effect != Effect.NONE)
 		_mark_dirty()
 ## How far the light reaches outside the letters, in pixels. 0 fills only the inside.
 @export_range(0.0, 64.0, 0.1, "or_greater") var glow_width: float = 0.0:
@@ -192,6 +193,10 @@ func _enter_tree() -> void:
 	if not _live.has(self):
 		_live.append(self)
 	_mark_dirty()
+
+func _ready() -> void:
+	# Godot turns processing on for every node with a _process; only a light effect needs the clock
+	set_process(effect != Effect.NONE)
 
 func _exit_tree() -> void:
 	_live.erase(self)

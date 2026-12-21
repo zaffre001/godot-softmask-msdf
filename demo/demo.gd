@@ -1,15 +1,16 @@
 # The demo. Every page is built in code, so the repository carries no scene files that are hard to read in a diff and no
 # binary art: the pictures are drawn in pictures.gd and stripes.gdshader when the demo starts.
 #
-# Keys 1 to 8 change the page, or use the buttons at the top right. Each page fills the whole window, because each one is
+# Keys 1 to 9 change the page, or use the buttons at the top right. Each page fills the whole window, because each one is
 # also a picture in the README (demo/shots.tscn takes them).
 extends Control
 
 const Pictures := preload("res://demo/pictures.gd")
 const STRIPES := preload("res://demo/stripes.gdshader")
+const BatchingPage := preload("res://demo/batching_page.gd")
 
 const PAGES := ["Soft Mask", "Liquid Glass", "MSDF Text", "Rich text", "The world", "Light effects",
-		"Compared: text", "Compared: masks"]
+		"Compared: text", "Compared: masks", "Compared: batching"]
 
 const BACKGROUND := Color(0.086, 0.098, 0.17)
 const PANEL := Color(0.14, 0.16, 0.29)
@@ -106,7 +107,8 @@ func show_page(at: int) -> void:
 		4: _page_world()
 		5: _page_effects()
 		6: _page_compare_text()
-		_: _page_compare_masks()
+		7: _page_compare_masks()
+		_: _page_compare_batching()
 
 # --- the pieces every page uses ------------------------------------------------------------------------------------------
 
@@ -571,6 +573,12 @@ func _page_compare_masks() -> void:
 			words.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			words.outline_width = 4.5
 			words.outline_color = INK
+
+## The same 48 lines of UI text four ways, with the draw calls each way costs, read live. See batching_page.gd.
+func _page_compare_batching() -> void:
+	var page := BatchingPage.new()
+	_body.add_child(page)
+	page.setup(_title, LAVENDER, PANEL)
 
 ## The node that does the cutting in one cell, or null where that way of cutting cannot do what the row asks.
 func _compare_host(kind: String, row: String, at: Vector2, cell: Vector2) -> Control:

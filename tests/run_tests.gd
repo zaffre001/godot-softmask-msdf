@@ -55,6 +55,7 @@ func _run_all() -> void:
 	await _test_sprites_and_links()
 	await _test_style_sheet()
 	await _test_texts_batch()
+	await _test_many_letters_still_batch()
 	await _test_modulate_fades_everything()
 	await _test_outline_changes_without_layout()
 	await _test_text_is_masked()
@@ -542,6 +543,14 @@ func _test_glow_stays_inside_the_range() -> void:
 	_check("text: and it does not flood its quad", float(lit) / float(box.size.x * box.size.y) < 0.10,
 			"%d of %d lit" % [lit, box.size.x * box.size.y])
 	_check("text: and the letter is still drawn", _lit(img, 70, 95), str(img.get_pixel(70, 95)))
+	var still := MsdfText.new()
+	still.text = "O"
+	_stage.add_child(still)
+	var kept_clock := node.is_processing()
+	node.effect = MsdfText.Effect.NONE
+	_check("text: only a text with a light effect runs every frame", kept_clock and not node.is_processing()
+			and not still.is_processing(), "effect %s, after %s, none %s" % [kept_clock, node.is_processing(),
+			still.is_processing()])
 
 func _test_text_outline_and_shadow() -> void:
 	_clear()
@@ -802,6 +811,31 @@ func _test_texts_batch() -> void:
 		_stage.add_child(node)
 	var calls := await _calls() - empty
 	_check("text: 40 texts in one font, in 10 outline styles, draw in one call", calls <= 1, "%d calls" % calls)
+
+## Godot bakes MSDF glyphs into pages of 8 x msdf_size, which hold about thirty letters at the defaults. Texts that use more
+## than one page take turns between them, and every turn is a draw call, so MsdfFont gives its font one larger page.
+func _test_many_letters_still_batch() -> void:
+	_clear()
+	var empty := await _calls()
+	var shared := _font("res://demo/fonts/LevelUp-Bold.ttf")
+	var lines := ["The quick brown fox jumps over the lazy dog 0123456789", "SPHINX OF BLACK QUARTZ, JUDGE MY VOW! (2026)",
+			"Gold 1,250 + Mana 64 = Rank S?", "Wizards vex; jocks hug pyramids & quilts."]
+	for i in 40:
+		var node := MsdfText.new()
+		node.font = shared
+		node.text = lines[i % lines.size()]
+		node.font_size = 16.0
+		node.position = Vector2(10 + (i % 2) * 620, 10 + (i / 2) * 34)
+		node.size = Vector2(610, 30)
+		node.autowrap = false
+		node.outline_width = 1.0 + float(i % 3) * 0.5
+		node.outline_color = Color.from_hsv(float(i) / 40.0, 0.8, 1.0)
+		_stage.add_child(node)
+	var calls := await _calls() - empty
+	var base := shared.get_font() as FontFile
+	var pages := base.get_texture_count(0, Vector2i(shared.msdf_size, 0))
+	_check("text: 40 texts with over 80 different letters still draw in one call", calls <= 1,
+			"%d calls, %d atlas pages" % [calls, pages])
 
 func _test_modulate_fades_everything() -> void:
 	_clear()

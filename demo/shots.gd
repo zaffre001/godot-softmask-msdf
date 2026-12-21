@@ -9,9 +9,11 @@
 extends Node
 
 const NAMES := ["softmask", "liquid-glass", "msdf-text", "rich-text", "world", "effects", "comparison-text",
-		"comparison-masks"]
+		"comparison-masks", "comparison-batching"]
 ## Pictures that are only the top part of their page, as a share of its height
 const CROPS := {"comparison-text": 384.0 / 720.0}
+## Frames to wait before taking a page, past the usual few: the batching page reads its numbers from frames already drawn
+const WAITS := {"comparison-batching": 20}
 
 var _demo: Control
 var _out := "docs"
@@ -36,7 +38,7 @@ func _ready() -> void:
 func _take_all() -> void:
 	for i in NAMES.size():
 		_demo.call("show_page", i)
-		for _f in 6:
+		for _f in 6 + int(WAITS.get(NAMES[i], 0)):
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		var img := get_viewport().get_texture().get_image()

@@ -231,14 +231,14 @@ Aurora has green, blue and violet bands that drift slowly. Hologram looks like a
 
 Each letter is a four-point primitive, the draw command Godot batches for the letters of its own `Label`s. Texts that come one after another in the tree go in one draw call when they
 
-- use the same `MsdfFont` resource, so their letters come from one atlas (two `MsdfFont`s over one file bake two atlases);
+- use the same `MsdfFont` resource, so their letters come from one atlas (two `MsdfFont`s over one file bake two atlases), and their letters fit in its page. Godot bakes MSDF letters into pages of 8 x `msdf_size`, 512 x 512 at the defaults, which hold about thirty letters, and texts whose letters lie on two pages take turns between them, a draw call at every turn. So `MsdfFont` makes one page of `atlas_size`, 1024 by default, before any letter is baked: it holds 125 to 155 letters at range 16, all of ASCII, and 73 at range 30, for 4 MB in memory and 4 MB on the GPU. Raise it to 2048 for more letters;
 - draw with the same material: the same sprite sheet, effect, glow width and glow strength. Outline, shadow, colour, size, bold and italic may all differ;
 - are under the same clip, or the same soft mask.
 
 Anything else drawn between them, such as a panel's style box, starts a new call, as it does between `Label`s.
 
 - The outline and the shadow of each text are instance uniforms, so changing `outline_width`, `outline_color`, `shadow_spread` or `shadow_blur` lays nothing out again, and they can be animated every frame. They are set on the rendering server and are not saved in the scene; the inspector still lists them under Instance Shader Parameters, where a change is written over by the next build. Godot gives every node that has them 16 of the 65,536 slots in `rendering/limits/global_shader_variables/buffer_size`, so about 4,000 texts can exist at once, fewer when 3D nodes use instance uniforms too. Raise that setting for more.
-- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: 1.2 ms for 3,500 characters with a shadow, on the test machine. Laying it out again after a change of text takes longer, about 45 ms for the same text.
+- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: 1.2 ms for 3,500 characters with a shadow, on the test machine. Laying it out again after a change of text takes longer, about 45 ms for the same text, and about 0.16 ms for a short line such as "Gold 1,250", six to seven times what a `Label` takes. For hundreds of texts that change every frame, `Label` is the cheaper node; see [Speed](#compared-with-godots-own-nodes).
 
 ### Limits
 
@@ -256,6 +256,10 @@ Anything else drawn between them, such as a panel's style box, starts a new call
 
 **Masks.** `clip_contents` cuts to the upright rectangle of the node, even when the node is turned. `clip_children` on a `Panel` keeps the children inside what the panel draws: rounded corners and turns work, the softest edge is the 10 px antialiasing of a `StyleBoxFlat`, and a hole is a frame with no middle, with hard edges. A `SoftMask` blurs its edge as far as you like, cuts ellipses, pictures and holes with soft edges, and costs no extra draw call.
 
+![The same 48 lines of UI text, such as Gold 1,250 and Boss in 02:15, in ten outline styles, in four columns: Label takes 96 draw calls, Label with Godot's MSDF 1, RichTextLabel 96 and MSDF Text 1, on Compatibility](docs/comparison-batching.png)
+
+**Batching.** Page 9 of the demo draws the same 48 lines of UI text four ways, in ten outline styles, each in a viewport of its own, and counts the draw calls of each as it runs. `Label` and `RichTextLabel` take two calls a text, one for the outline and one for the face. Godot's MSDF labels take one in all on Compatibility, as in the picture, and two a text on Forward+ and Mobile. MSDF Text takes one on all three. Without outlines (O) all four take one, and moving the texts (M) changes nothing. Godot's MSDF labels there and in the speed tables get one atlas page as large as `MsdfFont`'s, or they would take turns between Godot's small pages, a call at every turn: 439 calls for 200 plain labels.
+
 Measured with [`tests/measure.gd`](tests/measure.gd), Godot 4.8 on a software GPU.
 
 **Glyph cache.** The cache after drawing "The quick brown fox 0123456789" at ten sizes from 16 to 384 px:
@@ -264,9 +268,9 @@ Measured with [`tests/measure.gd`](tests/measure.gd), Godot 4.8 on a software GP
 |---|---|---|
 | `Label` | 11: one or two for each size, from 256 x 256 to 1024 x 1024 | 13.4 MB |
 | `Label` with Godot's MSDF (`msdf_size` 128, range 14, as a `FontFile` loaded in code comes) | one, 1024 x 1024 | 4.0 MB |
-| MSDF Text (`msdf_size` 64, range 16, the defaults of `MsdfFont`) | one, 512 x 512 | 1.0 MB |
+| MSDF Text (`msdf_size` 64, range 16, the defaults of `MsdfFont`) | one, 1024 x 1024 (`atlas_size`) | 4.0 MB |
 
-The two distance field atlases are not baked at the same size, and most of the difference between them is that.
+The two distance field atlases are not baked at the same size, and hold these letters with room to spare. MSDF Text's page is 1024 x 1024 so that texts with many different letters stay in one draw call (`atlas_size`); on Godot's own pages these letters took one of 512 x 512, 1.0 MB.
 
 **Draw calls.** One frame, with nothing else on screen:
 
@@ -284,20 +288,33 @@ The two distance field atlases are not baked at the same size, and most of the d
 
 Each panel holds a rectangle and a label. An outline splits a `Label` into two passes, one for the outline and one for the face, and Forward+ and Mobile keep the outline width of Godot's MSDF labels in the batch, so they split those as well. An MSDF Text draws its outline and face in one pass and carries its outline in an instance uniform, so outlines split nothing. The texts were in one `MsdfFont`; [Draw calls](#draw-calls) says what splits them.
 
-Not measured: how far the drawn edges are from the outlines in the font, and GPU time. `tests/measure.gd` also times laying out and redrawing one long text on the CPU; [Draw calls](#draw-calls) gives the numbers. The GPU here is a software rasteriser, whose timings say nothing about a real one.
+**Speed.** [`tests/benchmark.tscn`](tests/benchmark.tscn) times 200 and 1,000 short lines of UI text four ways, plain and outlined, standing still, moving, and given a new text every frame. [docs/benchmark.md](docs/benchmark.md) has every table for the three renderers and says what each number means. For 1,000 texts, as the range over the three renderers:
+
+| | `Label` | `Label`, Godot's MSDF | `RichTextLabel` | MSDF Text |
+|---|---|---|---|---|
+| Draw calls, outlined | 2,000 | 1 on Compatibility, 2,000 on Forward+ and Mobile | 2,000 | 1 |
+| Main thread, standing still, ms | under 0.2 | under 0.2 | under 0.2 | under 0.2 |
+| Main thread, moving, ms | 1.2 | 1.3 to 1.6 | 2.1 to 2.3 | 1.4 to 1.8 |
+| Main thread, a new text every frame, ms | 21 to 24 | 23 to 27 | 33 to 43 | 156 to 172 |
+| From making them to the first frame drawn, ms | 74 to 114 | 96 to 113 | 116 to 141 | 382 to 392 |
+| Render CPU, outlined, Compatibility, ms | 32.1 | 10.0 | 27.9 | 9.0 |
+
+Standing still or moving, the four cost the main thread about the same. Outlined, MSDF Text spends less of the rendering server's time than a `Label`, because it is one draw call where the `Label`s are two thousand. Where it is slow is a change of text: the layout is GDScript, about 0.16 ms for a short line, six to seven times a `Label`, and a new text takes about 0.4 ms to make and draw the first time. So for hundreds of numbers that change every frame, `Label` is the cheaper node; MSDF Text suits texts that change now and then, and costs nothing while they don't. The GPU was software, where a distance field costs more per pixel than a bitmap and an outlined MSDF Text costs no more than an outlined `Label`; those times say little about a real GPU.
+
+Not measured: how far the drawn edges are from the outlines in the font, and speed on a real GPU. `tests/measure.gd` also times laying out and redrawing one long text on the CPU; [Draw calls](#draw-calls) gives the numbers.
 
 ## Test environment
 
 - Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
-- 83 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, forty texts in ten outline styles in one draw call, modulate fading outlines and shadows with the face, outlines restyled without a new layout, instance uniforms kept out of saved scenes, text cut by a mask and keeping its outline there, how many greys an edge keeps at a given distance range, and that the edge fades over the same width at any angle.
-- The eight demo pages come out the same on the three, with two exceptions. Elsewhere no pixel differs by more than 7 of 255 on any channel, apart from 7 single pixels on the edges of masks (up to 42). The light effects follow the clock, so two runs on one renderer already differ. Blurred glass differs on Forward+, by up to 87 of 255, inside the blurred panels and nowhere else: the blur reads the smaller mipmaps of the screen copy, and Forward+ makes those in its own way. Mobile matches Compatibility there to within 3.
+- 85 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, forty texts in ten outline styles in one draw call, and still one when their letters would need more than one of Godot's atlas pages, a text without a light effect doing no work per frame, modulate fading outlines and shadows with the face, outlines restyled without a new layout, instance uniforms kept out of saved scenes, text cut by a mask and keeping its outline there, how many greys an edge keeps at a given distance range, and that the edge fades over the same width at any angle.
+- The nine demo pages come out the same on the three, with three exceptions. Elsewhere no pixel differs by more than 7 of 255 on any channel, apart from 7 single pixels on the edges of masks (up to 42). The light effects follow the clock, so two runs on one renderer already differ. Blurred glass differs on Forward+, by up to 87 of 255, inside the blurred panels and nowhere else: the blur reads the smaller mipmaps of the screen copy, and Forward+ makes those in its own way. Mobile matches Compatibility there to within 3. The batching page counts each renderer's own draw calls and names it, so its numbers and its last line differ; its texts match to within 2.
 - The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.
-- Draw calls and glyph cache memory are measured against Godot's own nodes [above](#compared-with-godots-own-nodes); edge accuracy and GPU speed are not.
+- Draw calls, glyph cache memory and speed are measured against Godot's own nodes [above](#compared-with-godots-own-nodes), speed only on this software GPU; edge accuracy is not.
 
 ## Development
 
-This repository is a Godot project with both addons inside. Open it in Godot to work on them. Run it for the demo: the number keys 1 to 8, or the buttons at the top right, turn the pages.
+This repository is a Godot project with both addons inside. Open it in Godot to work on them. Run it for the demo: the number keys 1 to 9, or the buttons at the top right, turn the pages.
 
 ```bash
 godot --path . --headless --import
@@ -305,10 +322,11 @@ godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn -- --shots
 godot --path . --resolution 3200x1800 --quit-after 600 res://demo/shots.tscn -- -o docs -w 1600
 godot --path . --resolution 1280x720 --quit-after 600 res://tests/measure.tscn
+godot --path . --resolution 1280x720 res://tests/benchmark.tscn -- --out benchmark.md
 godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 900 res://tests/run_tests.tscn
 ```
 
-The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above, and `tests/measure.tscn` prints the numbers in the comparison. It is run at twice the width it writes, and shrinks each picture to that width, so every pixel written holds four drawn samples; everything here is a shape or a distance field, so drawing larger really does add detail. The demo builds every page in code and draws its own art, so it needs no picture files.
+The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. It is run at twice the width it writes, and shrinks each picture to that width, so every pixel written holds four drawn samples; everything here is a shape or a distance field, so drawing larger really does add detail. `tests/measure.tscn` prints the numbers in the comparison. `tests/benchmark.tscn` makes the speed tables and also writes them as Markdown to `--out`; it takes a few minutes, and its times mean something only on the GPU they were taken on. The demo builds every page in code and draws its own art, so it needs no picture files.
 
 ## License
 

@@ -13,6 +13,7 @@ extends Resource
 
 const DEFAULT_MSDF_SIZE := 64
 const DEFAULT_PIXEL_RANGE := 16
+const DEFAULT_ATLAS_SIZE := 1024
 
 ## The ttf or otf to draw. Nothing about this resource is changed; the settings below are put on a copy.
 @export var source: Font = null:
@@ -28,6 +29,15 @@ const DEFAULT_PIXEL_RANGE := 16
 @export_range(2, 64, 1) var pixel_range: int = DEFAULT_PIXEL_RANGE:
 	set(value):
 		pixel_range = clampi(value, 2, 128)
+		_invalidate()
+## Width and height of the one atlas page the letters are baked into, in texels. Godot starts a new page of
+## 8 x [member msdf_size] whenever one is full, which at the defaults holds 26 to 38 letters, and texts whose letters lie
+## on two pages take turns between them: a draw call at every turn. One page of 1024 holds 125 to 155 letters at the
+## defaults, all of ASCII, and 73 at a range of 30; it costs 4 MB in memory and 4 MB on the GPU. 2048 holds four times as
+## many for four times the memory. Past the page Godot opens pages of its own as usual. 0 leaves the pages to Godot.
+@export_enum("Godot's own:0", "512:512", "1024:1024", "2048:2048", "4096:4096") var atlas_size: int = DEFAULT_ATLAS_SIZE:
+	set(value):
+		atlas_size = value
 		_invalidate()
 ## Fonts to take characters from that [member source] does not have. They are set up the same way.
 @export var fallbacks: Array[Font] = []:
@@ -47,18 +57,20 @@ func get_font() -> Font:
 		return _built
 	if source == null:
 		return null
-	_built = _configure(source)
+	_built = _configure(source, true)
 	if _built == null:
 		return null
 	var list: Array[Font] = []
 	for fallback in fallbacks:
-		var ready := _configure(fallback)
+		var ready := _configure(fallback, false)
 		if ready != null:
 			list.append(ready)
 	_built.fallbacks = list
 	return _built
 
-func _configure(original: Font) -> Font:
+## [param main] is the source font. Only it gets the page of [member atlas_size]: a fallback is there for the odd letter the
+## source lacks, and gets Godot's own pages as it needs them.
+func _configure(original: Font, main: bool) -> Font:
 	if original == null:
 		return null
 	var copy: Font = original.duplicate(true)
@@ -67,6 +79,11 @@ func _configure(original: Font) -> Font:
 		file.multichannel_signed_distance_field = true
 		file.msdf_size = msdf_size
 		file.msdf_pixel_range = pixel_range
+		if main and atlas_size > 0 and file.get_texture_count(0, Vector2i(msdf_size, 0)) == 0:
+			# An empty page before any letter is baked: Godot packs letters into the pages a font already has before it
+			# opens a new one, so they all land here while there is room
+			file.set_texture_image(0, Vector2i(msdf_size, 0), 0,
+					Image.create_empty(atlas_size, atlas_size, false, Image.FORMAT_RGBA8))
 	elif copy is SystemFont:
 		var system := copy as SystemFont
 		system.multichannel_signed_distance_field = true

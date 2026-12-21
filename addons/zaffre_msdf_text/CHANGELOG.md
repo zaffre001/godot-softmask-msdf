@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.5
+
+- `MsdfFont.atlas_size`, 1024 by default: the font gets one atlas page of that size before any letter is baked. Godot
+  opens a page of 8 x `msdf_size` whenever one is full, 512 x 512 at the defaults, which holds 26 to 38 letters, and
+  texts whose letters lay on two pages took turns between them, a draw call at every turn: 40 texts using 80 different
+  letters took 60 calls. One page of 1024 holds 125 to 155 letters at the defaults, all of ASCII, and they take one
+  call. It costs 4 MB in memory and 4 MB on the GPU from the start. Fallback fonts keep Godot's own pages. 0 goes back
+  to Godot's pages.
+- A text without a light effect no longer runs `_process`. Every text ran it every frame, to keep the effect's clock,
+  and returned at once without an effect: 1,000 texts standing still took 0.8 ms of the main thread a frame on the test
+  machine, and now take no more than `Label`s.
+
 ## 0.1.4
 
 - Texts batch. Each letter is now a four-point primitive, the draw command Godot batches across nodes for its own labels,
