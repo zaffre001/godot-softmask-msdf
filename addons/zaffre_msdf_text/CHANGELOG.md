@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.11
+
+- A text with letters from a fallback font is laid out in a half to two thirds of the time. With what Godot itself takes
+  and with handing the letters over, a line with one Korean or Arabic word from a fallback font takes 40 to 60 µs after
+  a change where it took 60 to 90, in runs of each side by side. So does a text with letters that found no room on the
+  first page of the atlas (`atlas_size`), and one with characters that no font has, apart from Godot's own search for
+  those. The text server draws each stretch that shares a font, a page and a look, as it did for tags; the draw calls
+  are as many as before. A line with one coloured word and no fallback letters takes 28 µs instead of 27.
+- Texts are still placed letter by letter, at the old speed, in a bitmap font, when one letter belongs to two tags, and in
+  Arabic and other writing whose letters change shape or go from right to left, when one stretch of it has letters on several
+  pages.
+- An accent, or a dot that an Arabic font keeps apart from its letter, is drawn once where the tag changes next to it. 0.1.9
+  and 0.1.10 drew it with both neighbours, so it showed too dark in half clear texts, or in the other colour.
+- Everything else is drawn as before: 58 texts of every kind and the demo pages came out the same as in 0.1.10, pixel by
+  pixel, apart from one of those dots, and thousands of random mixes of fonts, tags and directions came out the same drawn
+  in stretches as letter by letter, on all three renderers.
+
 ## 0.1.10
 
 - A new text is drawn sooner. On Compatibility, 1,000 short texts take 88 to 91 ms from making them to their first frame,

@@ -70,10 +70,13 @@ func _time_one_text() -> void:
 ## CPU time a short text takes when its words change: to lay it out and to hand it to the rendering server.
 func _time_short_texts() -> void:
 	print("\nA short text whose words change, both together:")
-	for shape: String in ["Gold %d", "<color=#ffcc00>Gold</color> %d", "<b>Gold</b> <u>%d</u>"]:
+	# The Korean and Arabic words come from fallback fonts
+	for shape: String in ["Gold %d", "<color=#ffcc00>Gold</color> %d", "<b>Gold</b> <u>%d</u>", "골드 %d",
+			"<color=#ffcc00>골드</color> %d", "\u0630\u0647\u0628 %d"]:
 		_clear()
 		var font := MsdfFont.new()
 		font.source = _fresh_font(false)
+		font.fallbacks = [load("res://demo/fonts/LevelUp-Bold.ttf"), load("res://demo/fonts/NotoSansArabic-Regular.ttf")] as Array[Font]
 		var node := MsdfText.new()
 		node.font = font
 		node.font_size = 16.0

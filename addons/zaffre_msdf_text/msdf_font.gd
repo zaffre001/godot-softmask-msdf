@@ -49,20 +49,146 @@ var _built: Font = null
 ## What [MsdfText] has learnt of each letter it drew from this font, so that a new text asks the text server nothing it was
 ## told before. A baked letter stays where it is in its atlas, so the answers hold until the font is set up again.
 var _glyphs: Dictionary = {}
-## Whether each character, by its code, has a letter in the source font that lies on the first page of the atlas. The first
-## such characters are in _common too, which strips most texts of everything known in one call.
-var _on_first_page: Dictionary = {}
-var _common := ""
+## What [MsdfText] has learnt of each font file that letters came from, the source and the fallbacks, by its RID.
+var _faces: Dictionary = {}
+var _source_face: Face = null
 ## The distance range of the source font as the text server has it, or 0 when it is not a distance field.
 var _server_range := -1
 
 func _invalidate() -> void:
 	_built = null
 	_glyphs = {}
-	_on_first_page = {}
-	_common = ""
+	_faces = {}
+	_source_face = null
 	_server_range = -1
 	emit_changed()
+
+## One page of the atlas of a font file.
+class Page:
+	var rid: RID
+	## A letter that is on it, by its number in the font. The texture is asked for by letter.
+	var letter := 0
+	## How many characters of the text that is being laid out are on it.
+	var count := 0
+
+## What is known of a word in writing whose letters change their shape next to others, and so is read off its letters.
+class Word:
+	## The number of the page that they are all on, or as Face has it.
+	var page := Face.NOWHERE
+	## The word starts, or ends, on the line with a letter that takes no room, such as an accent or the dots that some fonts
+	## keep apart from the letters under them.
+	var hangs_left := false
+	var hangs_right := false
+
+## A font file that letters are drawn from. A baked letter stays where it is, so what is learnt here holds until the font is
+## set up again.
+class Face:
+	## In place of the number of a page: the character draws nothing; the font lacks it; its letters are on several pages.
+	const NOWHERE := -1
+	const MISSING := -2
+	const SEVERAL := -3
+	const UNKNOWN := -4
+	const MOST_WORDS := 1024
+
+	var rid: RID
+	var size: int
+	## Its letters are distance fields. A bitmap font's are pictures, which the shader has to be told of letter by letter.
+	var is_msdf: bool
+	var pages: Array[Page] = []
+	## The number of the page each character is on, by its code. The first ones that are on the first page or draw nothing
+	## are in _common too, which strips most texts of everything known in one call.
+	var _page_of: Dictionary = {}
+	var _common := ""
+	var _words: Dictionary = {}
+	## One of the characters looked up so far becomes one letter with those next to it, or changes its shape there.
+	var has_shifting := false
+
+	func page(number: int) -> Page:
+		while pages.size() <= number:
+			var made := Page.new()
+			made.rid = rid
+			pages.append(made)
+		return pages[number]
+
+	func page_of(code: int) -> int:
+		var number: int = _page_of.get(code, UNKNOWN)
+		if number == UNKNOWN:
+			number = _ask_page(code)
+			_page_of[code] = number
+			has_shifting = has_shifting or MsdfText._is_shifting(String.chr(code))
+			if (number == 0 or number == NOWHERE) and _common.length() < 128:
+				_common += String.chr(code)
+		return number
+
+	func _ask_page(code: int) -> int:
+		# These move or join letters and draw nothing, whether the font has them or not
+		if code == 0x0A or code == 0x0D or code == 0x09 or code == 0x2060:
+			return NOWHERE
+		var index := TextServerManager.get_primary_interface().font_get_glyph_index(rid, size, code, 0)
+		return _page_of_letter(index) if index != 0 else MISSING
+
+	func _page_of_letter(index: int) -> int:
+		# Asking for the page bakes the letter. A space is on none, -1
+		var number := TextServerManager.get_primary_interface().font_get_glyph_texture_idx(rid, Vector2i(size, 0), index)
+		if number >= 0 and page(number).letter == 0:
+			page(number).letter = index
+		return number
+
+	## Whether the font has every character of [param text] on the first page of its atlas.
+	func holds_on_first_page(text: String) -> bool:
+		var rest := text.lstrip(_common)
+		for i in rest.length():
+			var number := page_of(rest.unicode_at(i))
+			if number != 0 and number != NOWHERE:
+				return false
+		return true
+
+	## The number of the page that all letters of [param text] are on, of those that the font has.
+	func page_of_text(text: String) -> int:
+		if text.lstrip(_common).is_empty():
+			return 0
+		var number := NOWHERE
+		for i in text.length():
+			var here := page_of(text.unicode_at(i))
+			if here >= 0 and here != number:
+				if number >= 0:
+					return SEVERAL
+				number = here
+		return number
+
+	## What is known of [param text], a stretch of the line [param line] that is in this font, its letters from [param reach].x
+	## to [param reach].y with the accents of the last. [param letters] keeps those of the line, once they had to be fetched.
+	## With [param fresh] they are read again.
+	func word(text: String, line: RID, reach: Vector2i, letters: Array, fresh: bool) -> Word:
+		var known: Word = _words.get(text)
+		if known != null and not fresh:
+			return known
+		known = Word.new()
+		if letters.is_empty():
+			letters.append_array(TextServerManager.get_primary_interface().shaped_text_get_glyphs(line))
+		var first := reach.x
+		var last := reach.y
+		last += maxi(letters[last]["count"], 1) - 1
+		for i in range(first, last + 1):
+			var here := _page_of_letter(letters[i]["index"])
+			if here >= 0:
+				known.page = here if known.page == NOWHERE or known.page == here else SEVERAL
+		known.hangs_left = letters[first]["advance"] < 0.05
+		known.hangs_right = letters[last]["advance"] < 0.05
+		if _words.size() >= MOST_WORDS:
+			_words.clear()
+		_words[text] = known
+		return known
+
+func _face_of(rid: RID) -> Face:
+	var face: Face = _faces.get(rid)
+	if face == null:
+		face = Face.new()
+		face.rid = rid
+		face.size = msdf_size
+		face.is_msdf = TextServerManager.get_primary_interface().font_is_multichannel_signed_distance_field(rid)
+		_faces[rid] = face
+	return face
 
 ## The distance range the text server draws the letters of [method get_font] with, or 0 when they are not a distance field.
 func _drawn_range() -> int:
@@ -82,27 +208,13 @@ func _source_rid() -> RID:
 func _holds_on_first_page(text: String) -> bool:
 	if _drawn_range() == 0:
 		return false
-	var rest := text.lstrip(_common)
-	for i in rest.length():
-		var code := rest.unicode_at(i)
-		if not _on_first_page.has(code):
-			var fits := _is_on_first_page(code)
-			_on_first_page[code] = fits
-			if fits and _common.length() < 128:
-				_common += String.chr(code)
-		if not _on_first_page[code]:
-			return false
-	return true
+	if _source_face == null:
+		_source_face = _face_of(_source_rid())
+	return _source_face.holds_on_first_page(text)
 
-func _is_on_first_page(code: int) -> bool:
-	# These move or join letters and draw nothing, whether the font has them or not
-	if code == 0x0A or code == 0x0D or code == 0x09 or code == 0x2060:
-		return true
-	var ts := TextServerManager.get_primary_interface()
-	var rid := _source_rid()
-	var index := ts.font_get_glyph_index(rid, msdf_size, code, 0)
-	# Asking for the page bakes the letter. A space is on none, -1
-	return index != 0 and ts.font_get_glyph_texture_idx(rid, Vector2i(msdf_size, 0), index) <= 0
+## Whether any character that a text had of the source font so far depends on those next to it. Saves looking through a text.
+func _has_shifting() -> bool:
+	return _source_face != null and _source_face.has_shifting
 
 ## The font to hand to [TextParagraph], set up as a distance field. Built once and kept.
 func get_font() -> Font:

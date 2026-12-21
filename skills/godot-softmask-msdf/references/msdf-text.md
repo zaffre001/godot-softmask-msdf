@@ -2,7 +2,7 @@
 
 `addons/zaffre_msdf_text`, Godot 4.8 or newer. `MsdfText` is a `@tool` script, so it draws in the editor.
 
-Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. The result is one textured rectangle per letter, the command Godot batches across nodes as it does for `Label`. The text server hands them over a line at a time, or a stretch of one look at a time where there are tags (`TextServer.shaped_text_draw`). A text with a character that the source font lacks, or that found no room on the first atlas page, or with one letter under two tags, is placed letter by letter in GDScript instead: the same picture, three to six times as long to lay out. There is no font to bake and no step to re-run when the text changes.
+Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. The result is one textured rectangle per letter, the command Godot batches across nodes as it does for `Label`. The text server hands them over a line at a time, or a stretch of one look, font and atlas page at a time where a line has several (`TextServer.shaped_text_draw`). A few texts are placed letter by letter in GDScript instead, the same picture but slower to lay out: with a bitmap fallback font, with one letter under two tags, or with Arabic whose joined letters are on several atlas pages. There is no font to bake and no step to re-run when the text changes.
 
 ## MsdfFont
 

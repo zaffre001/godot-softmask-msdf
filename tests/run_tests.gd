@@ -58,6 +58,7 @@ func _run_all() -> void:
 	await _test_texts_batch()
 	await _test_lines_draw_like_letters()
 	await _test_lines_draw_like_letters_in_a_mask()
+	await _test_letters_of_several_fonts()
 	await _test_tags_follow_the_node()
 	await _test_hdr_2d()
 	await _test_many_letters_still_batch()
@@ -874,7 +875,8 @@ func _test_lines_draw_like_letters() -> void:
 			"한국<b>어 낱말</b>은 <u>줄 끝</u>에서", "<sprite=coin> <alpha=0.5>12 <s>gone</s></alpha> <link=a>link</link>",
 			"<b>bold over\ntwo lines</b> <i>and\nlean</i>",
 			"Not in the font: \uE7F0 \uE7F1 end", "e<b>\u0301</b> split"]
-	var own_way := words.size() - 2
+	# A letter under one tag with its accent under another is still placed here
+	var own_way := words.size() - 1
 	var pictures: Array[Image] = []
 	var links: Array[Rect2] = []
 	var by_letter: Array[int] = [0, 0]
@@ -989,6 +991,72 @@ func _test_lines_draw_like_letters_in_a_mask() -> void:
 	_check("mask + text: bold and italic words the text server draws are cut and lit like single letters",
 			worst <= 16 and off < 200 and _ink(pictures[0], Rect2i(60, 40, 700, 300)) > 5000,
 			"differ by up to %d, %d by more than 4" % [worst, off])
+
+## Letters that come from a fallback font, or that found no room on the first page of an atlas, are drawn by the text server
+## too, a stretch from one page at a time. They come out as they do letter by letter, in no more draw calls.
+func _test_letters_of_several_fonts() -> void:
+	var arabic := "res://demo/fonts/NotoSansArabic-Regular.ttf"
+	var hangul := "res://demo/fonts/LevelUp-Bold.ttf"
+	var latin := _font("res://demo/fonts/Inter-Regular.otf")
+	latin.fallbacks = [load(hangul), load(arabic)] as Array[Font]
+	# Pages of 256 texels, which hold a few syllables each
+	var small := _font(hangul)
+	small.msdf_size = 32
+	small.atlas_size = 0
+	small.fallbacks = [load(arabic)] as Array[Font]
+	var words := ["Gold 한국어 12점", "한국 낱말은 <color=#ff8040>줄 끝에서</color> 나뉘지 않습니다", "<b>굵은 Bold</b> <i>기운 Lean</i> 끝 end",
+			"\u0645\u0631\u062D\u0628\u0627 Gold 12.", "abc \u0628 12 xyz \u0628\u062A.", "(\u0628\u064E) <u>\u062F\u0651 12</u> 한 x",
+			"<color=#80ff80>\u0628\u064E\u0628</color>\u0628\u0650\u0628. e\u0301<b>x\u0323</b>y",
+			"다람쥐 헌 쳇바퀴에 타고파 물방울 튀는 숲", "키스의 고유조건은 <u>입술끼리</u> 만나야 하고 특별한 기술은 필요치 않다", "값 1,250원 \u0628\u0628 닭 흙"]
+	var pictures: Array[Image] = []
+	var calls: Array[int] = []
+	var by_letter: Array[int] = [0, 0]
+	var several := 0
+	for forced in 2:
+		_clear()
+		for font: MsdfFont in [latin, small]:
+			font.get_font()
+			font._server_range = 0 if forced == 1 else -1
+		var empty := await _calls()
+		for i in words.size() * 2:
+			var node := MsdfText.new()
+			node.font = small if i / 2 >= words.size() - 3 else latin
+			node.text = words[i / 2]
+			node.font_size = 26.0
+			# Half clear, so that a letter drawn twice shows
+			node.color = Color(1.0, 0.9, 0.5, 0.5)
+			node.position = Vector2(10 + (i % 4) * 318, 6 + (i / 4) * 142)
+			node.size = Vector2(300, 130)
+			if i % 2 == 1:
+				node.outline_width = 1.0
+				node.shadow_color = Color(1, 0, 0, 0.7)
+				node.shadow_offset = Vector2(4, 4)
+				node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_stage.add_child(node)
+			node.get_text_size()
+			if (node.get("_line_starts") as PackedVector2Array).is_empty():
+				by_letter[forced] += 1
+			if forced == 0 and node.font == small:
+				several = maxi(several, (node.get("_pages") as Array).size())
+		pictures.append(await _render("several_fonts_%d" % forced))
+		calls.append(await _calls() - empty)
+	for font: MsdfFont in [latin, small]:
+		font._server_range = -1
+	var worst := 0
+	var off := 0
+	var a := pictures[0].get_data()
+	var b := pictures[1].get_data()
+	for i in a.size():
+		var apart := absi(a[i] - b[i])
+		worst = maxi(worst, apart)
+		if apart > 4:
+			off += 1
+	_check("text: letters of several fonts and pages come out as they do letter by letter",
+			worst <= 24 and off < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 10000,
+			"differ by up to %d, %d by more than 4" % [worst, off])
+	_check("text: and the text server draws them all", by_letter == [0, words.size() * 2] and several > 2,
+			"letter by letter: %d, and %d when forced, from up to %d pages" % [by_letter[0], by_letter[1], several])
+	_check("text: in no more draw calls", calls[0] <= calls[1], "%d calls, and %d letter by letter" % calls)
 
 ## A text that is made does its work once, when it is first drawn, and sends only what differs from what the shader takes for a
 ## text that sent nothing. One that leaves the tree and comes back does none, unless all were told to build again.
@@ -1238,9 +1306,9 @@ func _test_text_changes_in_place() -> void:
 			"known %d then %d, atlas %s then %s, green=%d" % [known_before, known_after, atlas_before, atlas_after, green])
 	node.text = "H"
 	await _render()
-	var pages_before: int = font._on_first_page.size()
+	var pages_before: int = font._face_of(font._source_rid())._page_of.size()
 	font.msdf_size = 56
-	var pages_after: int = font._on_first_page.size()
+	var pages_after: int = font._face_of(font._source_rid())._page_of.size()
 	img = await _render()
 	green = _count_colour(img, Rect2i(40, 40, 500, 300), Color(0, 1, 0))
 	_check("text: and so for a text with no tags", pages_before > 0 and pages_after == 0 and green > 1000,
