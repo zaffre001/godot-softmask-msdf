@@ -49,11 +49,60 @@ var _built: Font = null
 ## What [MsdfText] has learnt of each letter it drew from this font, so that a new text asks the text server nothing it was
 ## told before. A baked letter stays where it is in its atlas, so the answers hold until the font is set up again.
 var _glyphs: Dictionary = {}
+## Whether each character, by its code, has a letter in the source font that lies on the first page of the atlas. The first
+## such characters are in _common too, which strips most texts of everything known in one call.
+var _on_first_page: Dictionary = {}
+var _common := ""
+## The distance range of the source font as the text server has it, or 0 when it is not a distance field.
+var _server_range := -1
 
 func _invalidate() -> void:
 	_built = null
 	_glyphs = {}
+	_on_first_page = {}
+	_common = ""
+	_server_range = -1
 	emit_changed()
+
+## The distance range the text server draws the letters of [method get_font] with, or 0 when they are not a distance field.
+func _drawn_range() -> int:
+	if _server_range < 0:
+		var ts := TextServerManager.get_primary_interface()
+		var rid := _source_rid()
+		_server_range = ts.font_get_msdf_pixel_range(rid) if ts.font_is_multichannel_signed_distance_field(rid) else 0
+	return _server_range
+
+func _source_rid() -> RID:
+	var rids := get_font().get_rids() if get_font() != null else ([] as Array[RID])
+	return rids[0] if not rids.is_empty() else RID()
+
+## Whether the source font has every character of [param text], as a distance field on the first page of its atlas. Then the
+## text server can draw the text a line at a time in one draw call: nothing is missing, for which it would draw a box, and
+## no other atlas comes between the letters.
+func _holds_on_first_page(text: String) -> bool:
+	if _drawn_range() == 0:
+		return false
+	var rest := text.lstrip(_common)
+	for i in rest.length():
+		var code := rest.unicode_at(i)
+		if not _on_first_page.has(code):
+			var fits := _is_on_first_page(code)
+			_on_first_page[code] = fits
+			if fits and _common.length() < 128:
+				_common += String.chr(code)
+		if not _on_first_page[code]:
+			return false
+	return true
+
+func _is_on_first_page(code: int) -> bool:
+	# These move or join letters and draw nothing, whether the font has them or not
+	if code == 0x0A or code == 0x0D or code == 0x09 or code == 0x2060:
+		return true
+	var ts := TextServerManager.get_primary_interface()
+	var rid := _source_rid()
+	var index := ts.font_get_glyph_index(rid, msdf_size, code, 0)
+	# Asking for the page bakes the letter. A space is on none, -1
+	return index != 0 and ts.font_get_glyph_texture_idx(rid, Vector2i(msdf_size, 0), index) <= 0
 
 ## The font to hand to [TextParagraph], set up as a distance field. Built once and kept.
 func get_font() -> Font:

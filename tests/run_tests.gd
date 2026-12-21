@@ -56,6 +56,8 @@ func _run_all() -> void:
 	await _test_a_picture_alone()
 	await _test_style_sheet()
 	await _test_texts_batch()
+	await _test_plain_text_draws_like_tagged()
+	await _test_hdr_2d()
 	await _test_many_letters_still_batch()
 	await _test_modulate_fades_everything()
 	await _test_outline_changes_without_layout()
@@ -854,6 +856,88 @@ func _test_texts_batch() -> void:
 	var calls := await _calls() - empty
 	_check("text: 40 texts in one font, in 10 outline styles, draw in one call", calls <= 1, "%d calls" % calls)
 
+## A text with no tags is drawn by the text server a line at a time, one with tags letter by letter. The same words come out
+## the same both ways, and texts of the two kinds share a draw call.
+func _test_plain_text_draws_like_tagged() -> void:
+	var latin := _font("res://demo/fonts/Inter-Regular.otf")
+	var hangul := _font("res://demo/fonts/LevelUp-Bold.ttf")
+	var words := ["Gold 1,250 AVATAR To", "Two\nlines\tand a tab", "한국어 낱말은 줄 끝에서 나뉘지 않습니다",
+			"Not in the font: \uE7F0 \uE7F1 end", "e\u0301 a\u0308 o\u0302"]
+	var pictures: Array[Image] = []
+	var by_line: Array[int] = [0, 0]
+	for tagged in 2:
+		_clear()
+		for i in words.size() * 2:
+			var node := MsdfText.new()
+			node.font = hangul if words[i / 2].contains("한") else latin
+			node.text = words[i / 2] + ("<b></b>" if tagged == 1 else "")
+			node.font_size = 32.0
+			node.color = Color(1.0, 0.9, 0.5, 0.8)
+			node.position = Vector2(20 + (i % 2) * 620, 10 + (i / 2) * 140)
+			node.size = Vector2(300, 130)
+			if i % 2 == 1:
+				node.outline_width = 1.5
+				node.outline_color = Color(0.1, 0.2, 0.8)
+				node.shadow_color = Color(1, 0, 0, 0.7)
+				node.shadow_offset = Vector2(4, 4)
+				node.modulate = Color(0.8, 1, 0.9, 0.6)
+				node.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			_stage.add_child(node)
+			node.get_text_size()
+			if not (node.get("_line_starts") as PackedVector2Array).is_empty():
+				by_line[tagged] += 1
+		pictures.append(await _render("plain_and_tagged_%d" % tagged))
+	var worst := 0
+	var a := pictures[0].get_data()
+	var b := pictures[1].get_data()
+	for i in a.size():
+		worst = maxi(worst, absi(a[i] - b[i]))
+	_check("text: words with no tags draw as they do letter by letter", worst <= 2 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 5000,
+			"differ by up to %d" % worst)
+	# All but the words the font lacks a letter of
+	_check("text: and are drawn a line at a time", by_line[0] == words.size() * 2 - 2 and by_line[1] == 0,
+			"%d without tags, %d with" % [by_line[0], by_line[1]])
+
+	_clear()
+	var empty := await _calls()
+	for i in 40:
+		var node := MsdfText.new()
+		node.font = latin
+		node.text = ["Gold %d", "<b>Gold</b> <i>%d</i>", "<u>Gold</u> %d"][i % 3] % i
+		node.font_size = 20.0
+		node.autowrap = false
+		node.position = Vector2(20 + (i % 4) * 310, 20 + (i / 4) * 60)
+		node.outline_width = float(i % 4) * 0.4
+		node.shadow_color = Color(0, 0, 0, 1) if i % 2 == 0 else Color(0, 0, 0, 0)
+		_stage.add_child(node)
+	var calls := await _calls() - empty
+	_check("text: texts with and without tags draw in one call", calls <= 1, "%d calls" % calls)
+
+## With HDR 2D, Godot converts what it reads from a texture of colours. The atlas holds distances and must be read as they are.
+func _test_hdr_2d() -> void:
+	_clear()
+	_text("Gold 1,250", Vector2(40, 40), 64.0)
+	_text("Gold <b></b>1,250", Vector2(40, 160), 64.0)
+	var usual := await _render()
+	get_viewport().use_hdr_2d = true
+	var hdr := await _render("hdr_2d")
+	get_viewport().use_hdr_2d = false
+	for i in 2:
+		var box := Rect2i(40, 40 + i * 120, 600, 110)
+		var a := _bright(usual, box)
+		var b := _bright(hdr, box)
+		_check(["text: words with no tags keep their weight with HDR 2D", "text: and so do words with tags"][i],
+				a > 1000 and absi(a - b) < a / 20, "%d bright pixels, %d with HDR 2D" % [a, b])
+
+## Pixels nearly as bright as white, which is the same colour in and out of HDR 2D.
+func _bright(img: Image, box: Rect2i) -> int:
+	var count := 0
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
+			if img.get_pixel(x, y).g > 0.98:
+				count += 1
+	return count
+
 ## Godot bakes MSDF glyphs into pages of 8 x msdf_size, which hold about thirty letters at the defaults. Texts that use more
 ## than one page take turns between them, and every turn is a draw call, so MsdfFont gives its font one larger page.
 func _test_many_letters_still_batch() -> void:
@@ -963,13 +1047,15 @@ func _test_text_changes_in_place() -> void:
 
 	node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	node.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-	var before := _quad_middle(node)
+	var before := _first_line(node)
 	node.size = Vector2(500, 300)
-	var after := _quad_middle(node)
+	var after := _first_line(node)
 	_check("text: a centred text that does not wrap is centred again when the node grows",
 			is_equal_approx(after.x - before.x, 100.0) and is_equal_approx(after.y - before.y, 100.0),
 			"moved %s" % str(after - before))
 
+	node.text = "<b>H</b>"
+	node.get_text_size()
 	var font: MsdfFont = node.font
 	var atlas_before: RID = (node.get("_run_textures") as Array)[0]
 	var known_before: int = font._glyphs.size()
@@ -982,6 +1068,15 @@ func _test_text_changes_in_place() -> void:
 	_check("text: a font set up again forgets its letters, and the text draws from the new atlas",
 			known_before > 0 and known_after == 0 and atlas_after.is_valid() and atlas_after != atlas_before and green > 1000,
 			"known %d then %d, atlas %s then %s, green=%d" % [known_before, known_after, atlas_before, atlas_after, green])
+	node.text = "H"
+	await _render()
+	var pages_before: int = font._on_first_page.size()
+	font.msdf_size = 56
+	var pages_after: int = font._on_first_page.size()
+	img = await _render()
+	green = _count_colour(img, Rect2i(40, 40, 500, 300), Color(0, 1, 0))
+	_check("text: and so for a text with no tags", pages_before > 0 and pages_after == 0 and green > 1000,
+			"known %d then %d, green=%d" % [pages_before, pages_after, green])
 
 func _count_colour(img: Image, box: Rect2i, want: Color) -> int:
 	var count := 0
@@ -992,10 +1087,10 @@ func _count_colour(img: Image, box: Rect2i, want: Color) -> int:
 				count += 1
 	return count
 
-## The middle of the first quad, as laid out now.
-func _quad_middle(node: MsdfText) -> Vector2:
+## Where the first line of a text with no tags starts, as laid out now.
+func _first_line(node: MsdfText) -> Vector2:
 	node.get_text_size()
-	return ((node.get("_rects") as Array)[0] as Rect2).get_center()
+	return (node.get("_line_starts") as PackedVector2Array)[0]
 
 func _test_text_is_masked() -> void:
 	_clear()

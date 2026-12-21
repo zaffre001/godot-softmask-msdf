@@ -9,7 +9,8 @@
 // Each letter is a textured rectangle, the same draw command Godot batches for its own labels, so the letters of many texts
 // go in one draw call as long as the texts share a font and a material. What else a letter needs rides where Godot
 // carries it from one node to the next without breaking the batch:
-//   COLOR     the colour of the face (of the shadow for a shadow quad), with the node's modulate
+//   COLOR     the colour of the face, with the node's modulate. A shadow has its own colour, with the alpha negative: Godot
+//             can be asked to draw a whole line of letters in one colour, and nothing else could tell its shadow apart
 //   UV        where the letter is in the atlas, plus twice a code for what the quad is: x = u + 2 * (kind + 5 * bold)
 //   msdf_shape, msdf_outline_color, msdf_shadow_blur
 //             instance uniforms, one set per node: the outline and the shadow of each text, which differ between texts
@@ -18,7 +19,7 @@
 #ifndef ZF_MSDF_TEXT_INCLUDED
 #define ZF_MSDF_TEXT_INCLUDED
 
-// What a quad is
+// What a quad is. The code never says shadow: that is a glyph whose colour has a negative alpha
 #define MSDF_KIND_GLYPH 0.0
 #define MSDF_KIND_SHADOW 1.0
 #define MSDF_KIND_SPRITE 2.0
@@ -58,12 +59,12 @@ void vertex() {
 	float code = floor((UV.x + 0.5) * 0.5);
 	UV.x -= 2.0 * code;
 	float bold = step(4.5, code);
-	zf_kind = vec2(code - 5.0 * bold, bold);
+	zf_kind = vec2(COLOR.a < 0.0 ? MSDF_KIND_SHADOW : code - 5.0 * bold, bold);
 	zf_shape = msdf_shape;
 	zf_outline_color = msdf_outline_color;
 	zf_shadow_blur = msdf_shadow_blur;
 	zf_local = VERTEX;
-	zf_face = COLOR;
+	zf_face = vec4(COLOR.rgb, abs(COLOR.a));
 #ifdef MSDF_SOFT_MASK
 	zf_coords = zf_mask_vertex(VERTEX, MODEL_MATRIX);
 #endif

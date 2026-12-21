@@ -17,7 +17,6 @@ const Tags := preload("res://addons/zaffre_msdf_text/msdf_tags.gd")
 const Materials := preload("res://addons/zaffre_msdf_text/msdf_materials.gd")
 
 const KIND_GLYPH := 0.0
-const KIND_SHADOW := 1.0
 const KIND_SPRITE := 2.0
 const KIND_SOLID := 3.0
 const KIND_BITMAP := 4.0
@@ -205,6 +204,10 @@ var _run_ends := PackedInt32Array()
 var _run_textures: Array[RID] = []
 var _run_leans := PackedInt32Array()
 var _leans: Array[Transform2D] = [Transform2D.IDENTITY]
+# The atlases among _run_textures that hold pictures of letters rather than distance fields
+var _bitmap_atlases: Array[RID] = []
+# Where each line starts on its baseline, when the text server draws the text a line at a time and there are no quads
+var _line_starts := PackedVector2Array()
 # Kept from build to build, so a new text needs no new paragraph
 var _para: TextParagraph = null
 # The size the last build laid the text out in
@@ -302,9 +305,22 @@ func _draw() -> void:
 	if _dirty:
 		_build()
 	# Textured rectangles, the draw command of the letters of Godot's own labels, which it batches across nodes; a mesh it
-	# never batches. An italic letter is leaned by a transform, which Godot keeps with each rectangle without breaking the
-	# batch.
+	# never batches. They are marked as a distance field, as the text server marks the ones it draws: a rectangle that is
+	# marked and one that is not cannot share a batch, and without the mark Godot reads the atlas as colours, which it
+	# converts in a viewport with HDR 2D, so that the distances come out wrong. A bitmap letter is a colour and has no mark.
 	var item := get_canvas_item()
+	if not _line_starts.is_empty():
+		var ts := TextServerManager.get_primary_interface()
+		var shadow := _base_look.shadow
+		if shadow.a > 0.0:
+			shadow.a = -shadow.a
+			for line in _line_starts.size():
+				ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line] + shadow_offset, -1.0, -1.0, shadow)
+		for line in _line_starts.size():
+			ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line], -1.0, -1.0, _base_look.face)
+		return
+	# An italic letter is leaned by a transform, which Godot keeps with each rectangle without breaking the batch
+	var distance_range := float(font._drawn_range()) if font != null and not _rects.is_empty() else 0.0
 	var lean := 0
 	var start := 0
 	for run in _run_ends.size():
@@ -312,10 +328,14 @@ func _draw() -> void:
 		if _run_leans[run] != lean:
 			lean = _run_leans[run]
 			RenderingServer.canvas_item_add_set_transform(item, _leans[lean])
-		if texture.is_valid():
+		if texture in _bitmap_atlases:
 			for i in range(start, _run_ends[run]):
 				RenderingServer.canvas_item_add_texture_rect_region(item, _rects[i], texture, _regions[i], _tints[i], false,
 						false)
+		elif texture.is_valid():
+			for i in range(start, _run_ends[run]):
+				RenderingServer.canvas_item_add_msdf_texture_rect_region(item, _rects[i], texture, _regions[i], _tints[i], 0,
+						distance_range, 1.0)
 		else:
 			# Underlines and pictures in a font with no atlas to go with. Without a texture Godot samples the whole of a
 			# rectangle and the code would be lost, so these go as primitives, their regions in 0..1
@@ -433,13 +453,16 @@ func _sync_instance_values() -> void:
 func _build() -> void:
 	_dirty = false
 	_built_for = size
-	_rects.clear()
-	_regions.clear()
-	_tints.clear()
-	_run_ends.clear()
-	_run_textures.clear()
-	_run_leans.clear()
-	_leans.resize(1)
+	_line_starts.clear()
+	if not _rects.is_empty():
+		_rects.clear()
+		_regions.clear()
+		_tints.clear()
+		_run_ends.clear()
+		_run_textures.clear()
+		_run_leans.clear()
+		_leans.resize(1)
+		_bitmap_atlases.clear()
 	_link_rects.clear()
 	_text_size = Vector2.ZERO
 	if _style_due or Engine.is_editor_hint():
@@ -455,13 +478,6 @@ func _build() -> void:
 	if base_font == null:
 		return
 
-	var runs: Array
-	if not rich_text or not text.contains("<"):
-		# Most text is one run in the node's own style, which needs no reading
-		runs = [{"kind": Tags.KIND_TEXT, "text": text, "style": _base_style}] if not rich_text or not text.is_empty() else []
-	else:
-		var sheet := style_sheet if style_sheet != null else MsdfStyleSheet.default_sheet
-		runs = Tags.parse(text, font_size, color, rich_text, sheet)
 	if _para == null:
 		_para = TextParagraph.new()
 	var para := _para
@@ -478,10 +494,24 @@ func _build() -> void:
 	# How each run of text looks, under the number its text was added with
 	var looks: Array[Look] = []
 	var objects: Dictionary = {}
-	var cap := _cap_height(base_font)
 	# Only a line broken at the width could break a word
-	if autowrap and not break_anywhere:
+	var keep_words := autowrap and not break_anywhere
+	var runs: Array = []
+	# Most text is one run in the node's own style, which needs no reading. The text server draws it a line at a time, with
+	# no work for each letter here, when the source font has all of it
+	var plain := not rich_text or not text.contains("<")
+	var by_line := plain and not text.is_empty() and font._holds_on_first_page(text)
+	if by_line:
+		para.add_string(_join_hangul(text) if keep_words else text, base_font, int(roundf(font_size)), language)
+	elif plain:
+		if not text.is_empty() or not rich_text:
+			runs = [{"kind": Tags.KIND_TEXT, "text": text, "style": _base_style}]
+	else:
+		var sheet := style_sheet if style_sheet != null else MsdfStyleSheet.default_sheet
+		runs = Tags.parse(text, font_size, color, rich_text, sheet)
+	if keep_words and not runs.is_empty():
 		_keep_hangul_words(runs)
+	var cap := _cap_height(base_font) if sprites != null and not runs.is_empty() else 0.0
 	for run: Dictionary in runs:
 		var style: Dictionary = run["style"]
 		if run["kind"] == Tags.KIND_SPRITE:
@@ -519,6 +549,10 @@ func _build() -> void:
 		y += ascent + para.get_line_descent(line) + line_spacing
 	_text_size = Vector2(widest, maxf(y - line_spacing, 0.0))
 	var shift := _vertical_shift()
+	if by_line:
+		for line in line_count:
+			_line_starts.append(Vector2(origins[line], baselines[line]) + shift)
+		return
 
 	var ts := TextServerManager.get_primary_interface()
 	var buckets: Array[Bucket] = []
@@ -586,6 +620,8 @@ func _build() -> void:
 						if bucket == null:
 							bucket = _take_bucket(bucket_texture, glyph.atlas)
 							by_texture[bucket_texture.get_id()] = bucket
+							if not glyph.is_msdf:
+								_bitmap_atlases.append(bucket_texture)
 							buckets.append(bucket)
 					# The distance range, how far bold grows the letter and how far the outline and the shadow may reach all
 					# follow from the font's settings and the size the quad is drawn at, which the shader reads off the quad
@@ -593,9 +629,9 @@ func _build() -> void:
 					var region := glyph.region
 					if shadowed and glyph.is_msdf:
 						bucket.shadow_rects.append(Rect2(at.position + shadow_offset, at.size))
-						bucket.shadow_regions.append(Rect2(region.position.x + glyph.lift * look.shadow_code,
-								region.position.y, region.size.x, region.size.y))
-						bucket.shadow_tints.append(look.shadow)
+						bucket.shadow_regions.append(Rect2(region.position.x + glyph.lift * look.code, region.position.y,
+								region.size.x, region.size.y))
+						bucket.shadow_tints.append(Color(look.shadow, -look.shadow.a))
 						bucket.shadow_leans.append(shadow_lean)
 					var code := look.code if glyph.is_msdf else KIND_BITMAP
 					bucket.rects.append(at)
@@ -691,9 +727,8 @@ class Look:
 	## The colour of the letters, and that of their shadow, faded as they are.
 	var face: Color
 	var shadow: Color
-	## What a distance field letter of this run and its shadow are, as they ride in the atlas coordinate (see _code).
+	## What a distance field letter of this run is, as it rides in the atlas coordinate (see _code).
 	var code: float
-	var shadow_code: float
 	var slant: float
 	var size: float
 	var underline: bool
@@ -747,7 +782,6 @@ func _look_of(style: Dictionary) -> Look:
 	look.shadow = Color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a * face.a)
 	var bold := 1.0 if style.get("bold", false) else 0.0
 	look.code = _code(KIND_GLYPH, bold)
-	look.shadow_code = _code(KIND_SHADOW, bold)
 	look.slant = ITALIC_SLANT if style.get("italic", false) else 0.0
 	look.size = style.get("size", font_size)
 	look.underline = style.get("underline", false)
@@ -798,17 +832,14 @@ func _place_sprite(loose: Bucket, rect: Rect2, info: Dictionary, origin: Vector2
 ## word joiner (U+2060) goes between each pair of syllables: it has no width and draws nothing, and all it does is forbid a
 ## break. A pair split between two runs, as in <b>한</b>국, is joined across them too. Changes the runs in place.
 static func _keep_hangul_words(runs: Array) -> void:
-	if _hangul_pair == null:
-		_hangul_pair = RegEx.create_from_string("(%s)(?=%s)" % [HANGUL, HANGUL])
 	for i in runs.size():
 		var run: Dictionary = runs[i]
 		if run["kind"] == Tags.KIND_SPRITE:
 			continue
 		var body: String = run["text"]
-		# ASCII, which most text is, takes one byte a letter and has no Hangul
-		if body.is_empty() or body.to_utf8_buffer().size() == body.length():
+		var joined := _join_hangul(body)
+		if body.is_empty():
 			continue
-		var joined := _hangul_pair.sub(body, "$1" + WORD_JOINER, true)
 		# and after the last syllable, when the next run is text that starts with one
 		if _is_hangul(body.unicode_at(body.length() - 1)) and i + 1 < runs.size():
 			var next: Dictionary = runs[i + 1]
@@ -816,6 +847,15 @@ static func _keep_hangul_words(runs: Array) -> void:
 			if next["kind"] != Tags.KIND_SPRITE and not next_text.is_empty() and _is_hangul(next_text.unicode_at(0)):
 				joined += WORD_JOINER
 		run["text"] = joined
+
+## The text with a word joiner between each pair of syllables in it.
+static func _join_hangul(body: String) -> String:
+	# ASCII, which most text is, takes one byte a letter and has no Hangul
+	if body.to_utf8_buffer().size() == body.length():
+		return body
+	if _hangul_pair == null:
+		_hangul_pair = RegEx.create_from_string("(%s)(?=%s)" % [HANGUL, HANGUL])
+	return _hangul_pair.sub(body, "$1" + WORD_JOINER, true)
 
 ## A whole syllable, or a letter written on its own (ㅋ). Not the conjoining jamo that build up a syllable from its parts: a
 ## joiner between those would come between the parts of one syllable and keep them from being put together.
@@ -843,7 +883,8 @@ func _vertical_shift() -> Vector2:
 		_:
 			return Vector2.ZERO
 
-## What a quad is, as it rides in the atlas coordinate: the kind, and 5 more for a bold letter.
+## What a quad is, as it rides in the atlas coordinate: the kind, and 5 more for a bold letter. A shadow is a letter whose
+## colour has a negative alpha.
 static func _code(kind: float, bold: float) -> float:
 	return kind + 5.0 * bold
 
