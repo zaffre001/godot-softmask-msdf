@@ -1,6 +1,6 @@
 # MSDF Text
 
-Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links — in one draw call per atlas.
+Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links — in one draw call per text and atlas. Godot batches separate `Label`s into one call, but not separate MSDF Texts: each is a mesh, and a call of its own.
 
 Godot 4.8 or newer. Copy this folder into your project's `addons`, then turn **MSDF Text** on in **Project > Project Settings > Plugins**.
 
@@ -28,7 +28,7 @@ Install [`zaffre_soft_mask`](../zaffre_soft_mask) beside it and the text is cut 
 | `color` | white | Colour of the face |
 | `horizontal_alignment`, `vertical_alignment` | left, top | Inside the node's rectangle |
 | `autowrap` | `true` | Break lines at the width of this node |
-| `break_anywhere` | `false` | Also break between characters |
+| `break_anywhere` | `false` | Also break between characters. Off, a Korean word is kept whole, where Godot alone would break it between any two syllables |
 | `line_spacing` | `0.0` | Added to the line height |
 | `writing_direction` | `AUTO` | `AUTO`, `LTR` or `RTL` |
 | `language` | `""` | `"ar"`, `"ja"`, ... where a script changes by language |
@@ -85,7 +85,7 @@ font.edge_step(font_size)        # the smallest step the edge can take: reach * 
 font.range_for(reach_px, size)   # the narrowest pixel_range that still reaches that far
 ```
 
-Godot's own default range is 2 texels, which is enough for plain text and far too small for an outline, so this starts at 16.
+Godot imports a font at a range of 8 texels and `msdf_size` 48, which reaches 4 px at 48 px: enough for plain text and narrow for an outline, so this starts at 16.
 
 A glow starts at the outer edge of the outline, so `outline_width + glow_width` is what has to fit in the reach. An effect that asks for more is cut back to what the font carries, and the node warns once in the console.
 

@@ -45,10 +45,12 @@ func _run_all() -> void:
 	await _test_text_scales_without_blurring()
 	await _test_edge_keeps_its_greys()
 	await _test_edge_is_as_wide_at_every_angle()
+	await _test_corners_stay_square()
 	await _test_glow_stays_inside_the_range()
 	await _test_text_outline_and_shadow()
 	await _test_rich_text()
 	await _test_bidi_and_wrapping()
+	await _test_korean_words_stay_whole()
 	await _test_sprites_and_links()
 	await _test_style_sheet()
 	await _test_one_draw_call_per_atlas()
@@ -560,6 +562,79 @@ func _test_bidi_and_wrapping() -> void:
 	_check("text: a wrapped line stays inside its width", wrapped.get_text_size().x <= 262.0,
 			str(wrapped.get_text_size()))
 
+## Korean is written with spaces between words, and a word is kept whole when the line breaks. Unicode lets a line end between
+## any two syllables, so left to itself Godot splits 바꿀 into 바 and 꿀; MsdfText puts a word joiner between the syllables.
+func _test_korean_words_stay_whole() -> void:
+	var tags := preload("res://addons/zaffre_msdf_text/msdf_tags.gd")
+	var runs := [{"kind": tags.KIND_TEXT, "text": "가나", "style": {}}, {"kind": tags.KIND_TEXT, "text": "다 라", "style": {}}]
+	MsdfText._keep_hangul_words(runs)
+	var wj := String.chr(0x2060)
+	_check("text: a joiner goes between two syllables and across two runs, and not at a space",
+			runs[0]["text"] == "가%s나%s" % [wj, wj] and runs[1]["text"] == "다 라",
+			"%s / %s" % [runs[0]["text"].c_escape(), runs[1]["text"].c_escape()])
+
+	var body := "한국어 문장은 어절에서도 글자 사이에서도 줄을 바꿀 수 있습니다."
+	var face := _font("res://demo/fonts/LevelUp-Bold.ttf").get_font()
+	var split := {false: 0, true: 0}
+	var widest := {false: {}, true: {}}
+	for joined: bool in [false, true]:
+		var line_runs := [{"kind": tags.KIND_TEXT, "text": body, "style": {}}]
+		if joined:
+			MsdfText._keep_hangul_words(line_runs)
+		var t: String = line_runs[0]["text"]
+		for width: float in [180.0, 230.0, 300.0]:
+			var para := TextParagraph.new()
+			para.width = width
+			para.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_TRIM_EDGE_SPACES
+			para.add_string(t, face, 22, "")
+			var most := 0.0
+			for line in para.get_line_count():
+				most = maxf(most, para.get_line_width(line))
+				if line == para.get_line_count() - 1:
+					continue
+				var end := para.get_line_range(line).y
+				if t[end - 1] != " " and t[end] != " ":
+					split[joined] += 1
+			widest[joined][width] = most
+	_check("text: left to itself, Godot breaks a Korean word in the middle (so the next check means something)",
+			split[false] > 0, "%d breaks inside a word" % split[false])
+	_check("text: with the joiners every Korean line breaks at a space", split[true] == 0,
+			"%d breaks inside a word" % split[true])
+
+	# And the node really lays its lines out that way
+	_clear()
+	var node := MsdfText.new()
+	node.font = _font("res://demo/fonts/LevelUp-Bold.ttf")
+	node.text = body
+	node.font_size = 22.0
+	node.size = Vector2(300, 200)
+	_stage.add_child(node)
+	await _render()
+	var drawn := node.get_text_size().x
+	_check("text: MsdfText wraps Korean at the spaces",
+			is_equal_approx(drawn, widest[true][300.0]) and not is_equal_approx(drawn, widest[false][300.0]),
+			"widest line %.1f, joined %.1f, Godot's own %.1f" % [drawn, widest[true][300.0], widest[false][300.0]])
+
+## The three colour channels keep a corner square however far it is enlarged; the fourth holds the plain distance, which a
+## smooth texture lookup rounds off to a radius of about one texel. The face of a letter must come from the three.
+func _test_corners_stay_square() -> void:
+	_clear()
+	var node := _text("H", Vector2(100, 40), 320.0, Vector2(400, 420))
+	var f := _font("res://demo/fonts/Inter-Regular.otf")
+	f.msdf_size = 16
+	node.font = f
+	var img := await _render("corners")
+	var left := 100000
+	var top := 100000
+	for y in range(20, 460):
+		for x in range(80, 500):
+			if img.get_pixel(x, y).r > 0.5:
+				left = mini(left, x)
+				top = mini(top, y)
+	var inside := img.get_pixel(left + 3, top + 3).r
+	_check("text: a square corner stays square, enlarged twenty times", inside > 0.9,
+			"3 px in from the corner the letter covers %.2f" % inside)
+
 func _test_sprites_and_links() -> void:
 	_clear()
 	var img_data := Image.create(32, 16, false, Image.FORMAT_RGBA8)
@@ -574,6 +649,10 @@ func _test_sprites_and_links() -> void:
 	var tinted := _text("<color=#ff3366>Tinted <sprite name=\"gem\" tint=1></color>", Vector2(40, 140), 48.0, Vector2(700, 100))
 	tinted.sprites = sheet
 	var linked := _text("See <link=burn>Burn</link> now", Vector2(40, 240), 40.0, Vector2(700, 100))
+	var lower := _text("Line one\nand <sprite=coin> two", Vector2(40, 340), 48.0, Vector2(700, 260))
+	lower.sprites = sheet
+	var beside := _text("H<sprite=coin>H", Vector2(760, 340), 96.0, Vector2(480, 200))
+	beside.sprites = sheet
 	var img := await _render("sprites_links")
 	var gold := 0
 	for y in range(40, 110):
@@ -589,6 +668,37 @@ func _test_sprites_and_links() -> void:
 			if c.r > 0.8 and c.g < 0.45 and c.b > 0.25 and c.b < 0.6:
 				pink += 1
 	_check("sprites: tint=1 takes the colour of the text", pink > 50, "pink=%d" % pink)
+	# A picture on the second line sits on that line, not one line further down.
+	var line_height := lower.get_text_size().y / 2.0
+	var top := 1e9
+	var bottom := -1e9
+	for y in range(340, 600):
+		for x in range(40, 700):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.85 and c.g > 0.6 and c.g < 0.95 and c.b < 0.3:
+				top = minf(top, y)
+				bottom = maxf(bottom, y)
+	_check("sprites: a picture on the second line is drawn on that line",
+			top >= 340.0 + line_height - 2.0 and bottom <= 340.0 + 2.0 * line_height + 2.0,
+			"picture from y %.0f to %.0f, second line from %.0f to %.0f" % [top, bottom, 340.0 + line_height, 340.0 + 2.0 * line_height])
+	# With the sheet's middle at 0.5, the middle of a picture is halfway up a capital letter.
+	var cap_top := 1e9
+	var cap_bottom := -1e9
+	var coin_top := 1e9
+	var coin_bottom := -1e9
+	for y in range(300, 560):
+		for x in range(760, 1260):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.85 and c.g > 0.85 and c.b > 0.85:
+				cap_top = minf(cap_top, y)
+				cap_bottom = maxf(cap_bottom, y + 1)
+			elif c.r > 0.85 and c.g > 0.6 and c.g < 0.95 and c.b < 0.3:
+				coin_top = minf(coin_top, y)
+				coin_bottom = maxf(coin_bottom, y + 1)
+	var cap_middle := (cap_top + cap_bottom) * 0.5
+	var coin_middle := (coin_top + coin_bottom) * 0.5
+	_check("sprites: the middle of a picture is halfway up a capital", absf(coin_middle - cap_middle) < 3.0,
+			"picture's middle at y %.1f, capital's at %.1f" % [coin_middle, cap_middle])
 	var rects: Array = linked.get_link_rects("burn")
 	_check("links: a link has a place on the node", not rects.is_empty())
 	if not rects.is_empty():

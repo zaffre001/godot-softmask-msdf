@@ -24,6 +24,7 @@ const KIND_BITMAP := 4.0
 const ITALIC_SLANT := 0.22
 ## How much bold grows the letters, as a part of the size.
 const BOLD_GROWTH := 0.035
+const WORD_JOINER := "\u2060"
 
 enum Effect {
 	NONE, ## Plain text.
@@ -78,7 +79,8 @@ enum Writing {
 	set(value):
 		autowrap = value
 		_mark_dirty()
-## Also break between characters, for scripts that are written without spaces.
+## Also break between characters, for scripts that are written without spaces. Off, a Korean word is kept whole and the line
+## breaks at a space, as Korean is set in print; on, a line can end between any two syllables.
 @export var break_anywhere: bool = false:
 	set(value):
 		break_anywhere = value
@@ -330,18 +332,23 @@ func _build() -> void:
 	var styles: Array[Dictionary] = []
 	var objects: Dictionary = {}
 	var cap := _cap_height(base_font)
+	if not break_anywhere:
+		_keep_hangul_words(runs)
 	for run: Dictionary in runs:
 		var style: Dictionary = run["style"]
 		if run["kind"] == Tags.KIND_SPRITE:
 			var region := sprites.region_of(run["id"]) if sprites != null else Rect2()
 			if region.size.x <= 0.0 or region.size.y <= 0.0:
 				continue
-			var height: float = cap * style["size"] / font_size * sprites.scale
+			var cap_here: float = cap * style["size"] / font_size
+			var height: float = cap_here * sprites.scale
 			var sprite_size := Vector2(height * region.size.x / region.size.y, height)
 			var key := objects.size()
 			objects[key] = {"region": region, "style": style, "tint": run["tint"], "size": sprite_size}
-			para.add_object(key, sprite_size, INLINE_ALIGNMENT_BASELINE_TO,
-					1, -height * (sprites.middle - 0.5) - height * 0.5)
+			# The picture's own baseline goes on the text's baseline. It lies this far below the picture's top, so that the
+			# middle of the picture comes [member MsdfSpriteSheet.middle] of a capital's height above the baseline.
+			para.add_object(key, sprite_size, INLINE_ALIGNMENT_BASELINE_TO | INLINE_ALIGNMENT_TO_BASELINE,
+					1, cap_here * sprites.middle + height * 0.5)
 			continue
 		var at := styles.size()
 		styles.append(style)
@@ -370,9 +377,11 @@ func _build() -> void:
 		for key: Variant in para.get_line_objects(line):
 			if not objects.has(key):
 				continue
-			var rect: Rect2 = para.get_line_object_rect(line, key)
+			# The line's own rect: x from the start of the line, y from its baseline.
+			# (TextParagraph's rect already adds the lines above, which y counts here.)
+			var rect: Rect2 = ts.shaped_text_get_object_rect(rid, key)
 			var info: Dictionary = objects[key]
-			_emit_sprite(buckets, rect, info, Vector2(_line_origin(line_width), y))
+			_emit_sprite(buckets, rect, info, Vector2(_line_origin(line_width), baseline))
 		y += ascent + descent + line_spacing
 	_text_size = Vector2(widest if not autowrap else maxf(widest, 0.0), maxf(y - line_spacing, 0.0))
 
@@ -389,6 +398,43 @@ func _build() -> void:
 			for rect: Rect2 in _link_rects[id]:
 				moved.append(Rect2(rect.position + shift, rect.size))
 			_link_rects[id] = moved
+
+## Unicode lets a line end between any two Hangul syllables, as it does between Chinese characters, so on its own Godot breaks
+## a Korean word in the middle. Korean is written with spaces between words and set in print with the word kept whole, so a
+## word joiner (U+2060) goes between each pair of syllables: it has no width and draws nothing, and all it does is forbid a
+## break. A pair split between two runs, as in <b>한</b>국, is joined across them too. Changes the runs in place.
+static func _keep_hangul_words(runs: Array) -> void:
+	for i in runs.size():
+		var run: Dictionary = runs[i]
+		if run["kind"] == Tags.KIND_SPRITE:
+			continue
+		var body: String = run["text"]
+		if body.is_empty():
+			continue
+		# Cut the text where a joiner goes, and only build a new string when there is somewhere to put one
+		var pieces := PackedStringArray()
+		var start := 0
+		var was_hangul := _is_hangul(body.unicode_at(0))
+		for c in range(1, body.length()):
+			var is_hangul := _is_hangul(body.unicode_at(c))
+			if was_hangul and is_hangul:
+				pieces.append(body.substr(start, c - start))
+				start = c
+			was_hangul = is_hangul
+		pieces.append(body.substr(start))
+		# the next run, when it is text that starts with a syllable straight after this one
+		if was_hangul and i + 1 < runs.size():
+			var next: Dictionary = runs[i + 1]
+			var next_text: String = next.get("text", "")
+			if next["kind"] != Tags.KIND_SPRITE and not next_text.is_empty() and _is_hangul(next_text.unicode_at(0)):
+				pieces.append("")
+		if pieces.size() > 1:
+			run["text"] = WORD_JOINER.join(pieces)
+
+## A whole syllable, or a letter written on its own (ㅋ). Not the conjoining jamo that build up a syllable from its parts: a
+## joiner between those would come between the parts of one syllable and keep them from being put together.
+static func _is_hangul(c: int) -> bool:
+	return (c >= 0xAC00 and c <= 0xD7A3) or (c >= 0x3131 and c <= 0x318E)
 
 ## The look of the run a glyph came from. A picture in the line has no run of its own, so it has no style here.
 func _style_of(ts: TextServer, rid: RID, styles: Array[Dictionary], span: int) -> Dictionary:

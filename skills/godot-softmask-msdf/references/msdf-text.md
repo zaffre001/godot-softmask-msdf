@@ -35,9 +35,9 @@ A glow starts at the outer edge of the outline, so `outline_width + glow_width` 
 
 So set the range to the reach the effects need and no further, and give big plain text its own `MsdfFont` at a narrow range — two resources on one ttf cost one more atlas and keep every edge smooth. The floor is `msdf_size / the smallest size drawn`, so the range still covers the pixel the edge fades over; at `msdf_size` 64, range 8 is good down to 8 px.
 
-Godot's own default distance range is 2 texels. That is enough for plain text and far too small for an outline, which is why this starts at 16. `msdf_size` is no way out of the trade: doubling it halves the reach at the same range, and widening the range to get the reach back puts the edge step exactly where it was. Raise it when small busy letters lose their shape.
+Godot imports a font at a distance range of 8 texels and `msdf_size` 48, which reaches 4 px at 48 px. That is enough for plain text and narrow for an outline, which is why this starts at 16. `msdf_size` is no way out of the trade: doubling it halves the reach at the same range, and widening the range to get the reach back puts the edge step exactly where it was. Raise it when small busy letters lose their shape.
 
-One `MsdfFont` is one atlas, shared across every size it is drawn at. Two `MsdfText` nodes at 16 px and 96 px with the same font still draw in one call.
+One `MsdfFont` is one atlas, shared across every size it is drawn at. Each `MsdfText` node is one mesh and one draw call, however many styles it mixes; Godot does not batch meshes, so two nodes are two calls, where two plain `Label`s batch into one. For a screen of many separate plain labels, `Label` costs fewer calls.
 
 ## MsdfText
 
@@ -100,7 +100,7 @@ var sheet := MsdfSpriteSheet.new()
 sheet.texture = icons
 sheet.regions = {"coin": Rect2(0, 0, 32, 32), "gem": Rect2(32, 0, 32, 32)}
 sheet.scale = 1.0        # 1 is as tall as a capital letter
-sheet.middle = 0.5       # where the picture sits across the line
+sheet.middle = 0.5       # where its middle sits, as a part of a capital's height above the baseline
 sheet.names()            # PackedStringArray of the names
 sheet.region_of("coin")  # a name or an index
 ```
@@ -169,4 +169,4 @@ A wide glow needs a wide distance range — `pixel_range` 24 or more for a glow 
 - No vertical text and no colour emoji.
 - A bitmap font draws, but without a distance field, so it takes no outline or glow.
 
-Line breaking is Godot's: its ICU build breaks Thai between words without U+200B, and keeps Korean words whole.
+Line breaking is Godot's: its ICU build breaks Thai between words without U+200B. It breaks Korean between any two syllables, so MsdfText puts a word joiner (U+2060) between Hangul syllables before layout, unless `break_anywhere` is on; Korean words then stay whole.

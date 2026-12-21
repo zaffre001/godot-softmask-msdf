@@ -7,8 +7,9 @@ extends Resource
 ## Point it at a ttf or otf and [MsdfText] draws it. Godot bakes the atlas itself, on demand, for the characters that are used,
 ## so there is no bake step and nothing to bake again when the text changes.
 ##
-## [b]Distance range[/b] is what outlines, shadows and glows have to live in: they reach at most half of it. Godot's own
-## default of 2 texels is enough for plain text and far too small for an outline, so this starts at 16.
+## [b]Distance range[/b] is what outlines, shadows and glows have to live in: they reach at most half of it. Godot imports
+## a font at 8 texels and [code]msdf_size[/code] 48, which reaches 4 px at 48 px: enough for plain text and narrow for an
+## outline, so this starts at 16.
 
 const DEFAULT_MSDF_SIZE := 64
 const DEFAULT_PIXEL_RANGE := 16

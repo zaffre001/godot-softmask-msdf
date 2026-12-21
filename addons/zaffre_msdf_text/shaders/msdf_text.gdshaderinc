@@ -50,11 +50,17 @@ void vertex() {
 #endif
 }
 
-// Godot bakes an MTSDF: three channels that keep the corners sharp, and a fourth that holds the plain distance. Taking the
-// smaller of the two is what Godot's own text does, and it keeps the spikes the three channels leave at sharp corners out of
-// wide outlines and glows.
+// Godot bakes an MTSDF: three channels whose median keeps corners square however far a letter is enlarged, and a fourth
+// that holds the plain distance. The edge of the letter comes from the three alone. The plain distance is smooth, and a
+// texture lookup rounds its corners off to about one texel, so it is only used further out (msdf_outer_distance).
 float msdf_median(vec4 s) {
-	return min(max(min(s.r, s.g), min(max(s.r, s.g), s.b)), s.a);
+	return max(min(s.r, s.g), min(max(s.r, s.g), s.b));
+}
+
+// Away from the edge the three channels leave spikes at sharp corners. Outlines, shadows and glows take the smaller of the
+// median and the plain distance, which is also what Godot's own outlines do.
+float msdf_outer_distance(vec4 s) {
+	return min(msdf_median(s), s.a);
 }
 
 // Lays one colour over another, both with ordinary (not premultiplied) alpha
@@ -106,11 +112,14 @@ void fragment() {
 	vec4 sampled = texture(TEXTURE, UV);
 	// Signed distance to the edge of the letter, in local pixels, positive inside
 	float sd = (msdf_median(sampled) - 0.5) * zf_style.x;
+	// The same for outlines, shadows and glows, which reach further out
+	float sd_out = (msdf_outer_distance(sampled) - 0.5) * zf_style.x;
 	// One pixel of the screen, in the same units, whatever the node is scaled or rotated to. The length of the gradient,
 	// not fwidth: fwidth is |dFdx| + |dFdy|, which is one pixel across an upright edge but 1.41 across a diagonal one, so
 	// curves and slopes would fade over half a pixel more than they should and the text would look soft. This is what the
 	// soft mask shaders use as well.
 	float aa = max(length(vec2(dFdx(sd), dFdy(sd))), 1e-4);
+	float aa_out = max(length(vec2(dFdx(sd_out), dFdy(sd_out))), 1e-4);
 
 	vec4 result;
 	if (kind > 3.5) {
@@ -122,12 +131,12 @@ void fragment() {
 		result = texture(msdf_sprites, UV) * zf_face;
 	} else if (kind > 0.5) {
 		// A shadow: the letter again, spread and blurred
-		float a = clamp((sd + zf_style.y) / (aa + zf_style.w) + 0.5, 0.0, 1.0);
+		float a = clamp((sd_out + zf_style.y) / (aa_out + zf_style.w) + 0.5, 0.0, 1.0);
 		result = vec4(zf_face.rgb, zf_face.a * a);
 	} else {
 		// Bold grows the letter: the edge is moved outwards, out of the one baked font
 		float face = clamp((sd + zf_style.w) / aa + 0.5, 0.0, 1.0);
-		float outer = clamp((sd + zf_style.y) / aa + 0.5, 0.0, 1.0);
+		float outer = clamp((sd_out + zf_style.y) / aa_out + 0.5, 0.0, 1.0);
 		vec4 colour = zf_face;
 		if (msdf_effect > 0) {
 			colour.rgb *= msdf_effect_color(zf_local, msdf_effect_time);
@@ -135,7 +144,7 @@ void fragment() {
 		result = msdf_over(vec4(colour.rgb, colour.a * face), vec4(zf_outline_color.rgb, zf_outline_color.a * outer));
 		if (msdf_effect > 0 && msdf_glow_width > 0.0) {
 			// The light reaches outside the letters, under everything else
-			float reach = clamp((sd + zf_style.y + msdf_glow_width) / (aa + msdf_glow_width), 0.0, 1.0);
+			float reach = clamp((sd_out + zf_style.y + msdf_glow_width) / (aa_out + msdf_glow_width), 0.0, 1.0);
 			float glow = max(reach - max(face, outer), 0.0) * msdf_glow_strength;
 			vec3 light = msdf_effect_color(zf_local, msdf_effect_time);
 			result = msdf_over(result, vec4(light, glow * zf_face.a));

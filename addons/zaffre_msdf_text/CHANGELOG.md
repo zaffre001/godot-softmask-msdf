@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.3
+
+- Corners stay square when a letter is enlarged. The face of a letter now comes from the three colour channels alone, as
+  in msdfgen and in Godot's own text. It used to take the smaller of those and the plain distance in the fourth channel,
+  which a texture lookup rounds off to about a texel: 3 px inside the corner of an `H` drawn at 320 px from a 16 px atlas,
+  the letter covered 4% of the pixel, and now covers all of it. Outlines, shadows and glows still take the smaller of the
+  two, which keeps the spikes the three channels leave at sharp corners out of them.
+- Inline pictures on the second line and below were drawn one line too low, because the rect `TextParagraph` gives for
+  them already counts the lines above. They now come from the rect of their own line.
+- A picture is placed from the baseline, so `MsdfSpriteSheet.middle` does what it says: the middle of the picture sits
+  that part of a capital's height above the baseline. It was placed from the top of the line, which put pictures 8 px
+  low at 96 px in Inter.
+- Korean words stay whole when a line wraps. Godot breaks Hangul between any two syllables, even when it breaks at words,
+  so `MsdfText` puts a word joiner (U+2060) between Hangul syllables before layout, unless `break_anywhere` is on.
+
 ## 0.1.2
 
 - The edge of a letter now fades over one screen pixel whichever way it runs. It was measured with `fwidth`, which is
