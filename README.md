@@ -248,11 +248,11 @@ This repository is a Godot project with both addons inside. Open it in Godot to 
 godot --path . --headless --import
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn -- --shots
-godot --path . --resolution 1280x720 --quit-after 400 res://demo/shots.tscn -- -o docs
+godot --path . --resolution 3200x1800 --quit-after 600 res://demo/shots.tscn -- -o docs -w 1600
 godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 900 res://tests/run_tests.tscn
 ```
 
-The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. `demo/shots.tscn` writes the pictures above. The demo builds every page in code and draws its own art, so the repository carries no binary pictures.
+The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. It is run at twice the width it writes, and shrinks each picture to that width, so every pixel written holds four drawn samples; everything here is a shape or a distance field, so drawing larger really does add detail. The demo builds every page in code and draws its own art, so the repository carries no binary pictures.
 
 ## License
 

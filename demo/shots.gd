@@ -1,18 +1,28 @@
-# Takes the pictures the README uses, one per page of the demo, and writes them where -o says:
+# Takes the pictures the README uses, one per page of the demo, and writes them where -o says, at the width -w says:
 #
-#   godot --path . --resolution 1280x720 --quit-after 400 res://demo/shots.tscn -- -o docs
+#   godot --path . --resolution 3200x1800 --quit-after 400 res://demo/shots.tscn -- -o docs -w 1600
+#
+# The window is run at twice the width the pictures are written at, and each one is shrunk to that width afterwards. Masks and
+# letters are shapes and distance fields, not pictures, so running larger really does draw more detail instead of enlarging
+# what was drawn; the shrink then puts four drawn samples in every pixel written. Without it a picture only ever carries the
+# one pixel of fade the screen gave it, and a README, which shows it smaller still, has nothing left to shrink.
 extends Node
 
 const NAMES := ["softmask", "liquid-glass", "msdf-text", "rich-text", "world", "effects"]
 
 var _demo: Control
 var _out := "docs"
+## The width to write at. 0 writes the pictures at the size they were drawn.
+var _width := 0
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	var at := args.find("-o")
 	if at >= 0 and at + 1 < args.size():
 		_out = args[at + 1]
+	at = args.find("-w")
+	if at >= 0 and at + 1 < args.size():
+		_width = int(args[at + 1])
 	_demo = (load("res://demo/demo.tscn") as PackedScene).instantiate()
 	add_child(_demo)
 	await _take_all()
@@ -25,6 +35,8 @@ func _take_all() -> void:
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		var img := get_viewport().get_texture().get_image()
+		if _width > 0 and img.get_width() > _width:
+			img.resize(_width, img.get_height() * _width / img.get_width(), Image.INTERPOLATE_LANCZOS)
 		var path := "%s/%s.png" % [_out, NAMES[i]]
 		var err := img.save_png(path)
 		print("%s  %s  (%dx%d)" % ["wrote" if err == OK else "failed", path, img.get_width(), img.get_height()])

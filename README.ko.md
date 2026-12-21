@@ -248,11 +248,11 @@ text.glow_strength = 0.85
 godot --path . --headless --import
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn -- --shots
-godot --path . --resolution 1280x720 --quit-after 400 res://demo/shots.tscn -- -o docs
+godot --path . --resolution 3200x1800 --quit-after 600 res://demo/shots.tscn -- -o docs -w 1600
 godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 900 res://tests/run_tests.tscn
 ```
 
-프로젝트는 Compatibility로 설정되어 있으므로, 다른 렌더러는 마지막 줄처럼 시험합니다(세 번째는 `mobile`). 시험과 그림은 실제로 그리고 픽셀을 되읽으므로 디스플레이가 필요합니다. `--headless`로는 안 됩니다. 디스플레이가 없는 기계에서는 `xvfb-run -a`로 됩니다. 검사가 하나라도 실패하면 테스트는 1로 끝나고, `--shots`를 주면 시험마다 그림 하나를 `user://test-shots`에 씁니다. `demo/shots.tscn`은 위의 그림들을 씁니다. `demo/shots.tscn`은 위의 그림들을 씁니다. 데모는 모든 페이지를 코드로 만들고 그림도 직접 그리므로, 저장소에는 바이너리 그림이 없습니다.
+프로젝트는 Compatibility로 설정되어 있으므로, 다른 렌더러는 마지막 줄처럼 시험합니다(세 번째는 `mobile`). 시험과 그림은 실제로 그리고 픽셀을 되읽으므로 디스플레이가 필요합니다. `--headless`로는 안 됩니다. 디스플레이가 없는 기계에서는 `xvfb-run -a`로 됩니다. 검사가 하나라도 실패하면 테스트는 1로 끝나고, `--shots`를 주면 시험마다 그림 하나를 `user://test-shots`에 씁니다. `demo/shots.tscn`은 위의 그림들을 씁니다. 쓰는 너비의 두 배로 띄워 그린 뒤 그 너비로 줄이므로, 쓰이는 픽셀마다 그려진 표본이 넷씩 들어갑니다. 여기 있는 것은 모두 도형 아니면 거리장이라, 크게 그리면 정말로 더 많은 것이 그려집니다. 데모는 모든 페이지를 코드로 만들고 그림도 직접 그리므로, 저장소에는 바이너리 그림이 없습니다.
 
 ## 라이선스
 

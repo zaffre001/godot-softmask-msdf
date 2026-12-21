@@ -176,11 +176,16 @@ func _page_soft_mask() -> void:
 	inside_fill.size = Vector2(190, 190)
 	inside.add_child(inside_fill)
 
+	# Smaller than its cell and set in the middle of it, because turning a panel makes its corners stand out past its own
+	# rectangle and they would otherwise come down over the caption
+	var turned_size := Vector2(180, 110)
 	var h := _tile(Vector2(gap.x * 3, gap.y), tile, "turned, and still one pixel")
+	h.position += (tile - turned_size) * 0.5
+	h.size = turned_size
 	h.radius = 30.0
-	h.pivot_offset = tile * 0.5
+	h.pivot_offset = turned_size * 0.5
 	h.rotation_degrees = -14.0
-	_swatch(h, tile, cool[0], warm[1])
+	_swatch(h, turned_size, cool[0], warm[1])
 
 	var scroll := _tile(Vector2(0, gap.y * 2), Vector2(470, 150), "a list that fades out at its edges")
 	scroll.radius = 12.0
@@ -199,11 +204,24 @@ func _page_soft_mask() -> void:
 		row.autowrap = false
 		rows.add_child(row)
 
-	var spot := _tile(Vector2(530, gap.y * 2), Vector2(470, 150), "a hole over a picture lets the clicks through too")
+	# A spotlight: a dark sheet with an elliptical hole in it, laid over a picture. The picture is a child of the page and not
+	# of the mask, so the mask cuts the sheet alone and leaves the picture whole.
+	var spot_at := Vector2(530, gap.y * 2)
+	var spot_size := Vector2(470, 150)
+	var under := Control.new()
+	under.position = spot_at
+	under.size = spot_size
+	_body.add_child(under)
+	_swatch(under, spot_size, warm[0], cool[1])
+
+	var spot := _tile(spot_at, spot_size, "a hole over a picture lets the clicks through too")
 	spot.shape = SoftMask.MaskShape.ELLIPSE
 	spot.invert = true
 	spot.inset = 40.0
-	_swatch(spot, Vector2(470, 150), Color(0.05, 0.05, 0.09), Color(0.05, 0.05, 0.09))
+	var scrim := ColorRect.new()
+	scrim.color = Color(0.02, 0.02, 0.04, 0.86)
+	scrim.size = spot_size
+	spot.add_child(scrim)
 
 func _page_liquid_glass() -> void:
 	# The scenery runs up past the top of the page, because the glass bends what is above it as well as behind it
@@ -320,7 +338,8 @@ func _page_msdf_text() -> void:
 	builtin.position = Vector2(0, 450)
 	builtin.scale = Vector2(8, 8)
 	_body.add_child(builtin)
-	_label("MSDF Text at 16 px, scaled eight times, and Godot's own Label the same way", Vector2(0, 590), 16.0)
+	# Below the scaled Label, which is 16 px over eight and so runs to about y 605
+	_label("MSDF Text at 16 px, scaled eight times, and Godot's own Label the same way", Vector2(0, 622), 16.0)
 
 	var outlined := MsdfText.new()
 	outlined.font = _display
