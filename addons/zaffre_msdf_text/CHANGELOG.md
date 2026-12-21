@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.9
+
+- A change of text is much faster. 1,000 short texts that each got a new text every frame took 91 to 102 ms of the main
+  thread in 0.1.8 and take 28 to 30 ms now, in three runs of each side by side; `Label`s took 27. One line of a text
+  without tags takes 12 to 13 µs to lay out and draw where it took 60 to 67, and a text of 3,500 characters with a shadow
+  1.0 to 1.4 ms to lay out where it took 15 to 20. The addon placed every letter itself; now the text server hands the
+  letters over a line at a time.
+- So is a change of text with tags: a line with one coloured word takes 27 to 34 µs where it took 83 to 97, and 1,000 of
+  them changing every frame 47 to 54 ms where they took 110 to 117. The text server draws each stretch of one look, bold and
+  italic too, and a text remembers what its tags mean while only its words change.
+- Texts are still placed letter by letter, at the old speed, when a character comes from a fallback font, is in no font, or
+  found no room on the first page of the atlas, and when one letter belongs to two tags.
+- A new text is drawn sooner, because its first layout is one of these: 1,000 short texts took 157 to 189 ms from making
+  them to their first frame, where they took 218 to 296.
+- In a viewport with HDR 2D on Forward+ and Mobile, texts are drawn in their colours. They all but vanished in 0.1.8, because
+  Godot read the atlas as colours and converted it.
+- `get_link_rects` returns one rectangle for each stretch of a link on a line, not one for each letter. They cover the same
+  place.
+- Everything else is drawn as before: 58 texts of every kind, compared with 0.1.8 picture by picture, differ by at most 10 of
+  255 at the edges of a few bold letters, and in 4 pixels where two Arabic letters of different colours overlap.
+
 ## 0.1.8
 
 - Handing a text's letters to the rendering server takes less than half the time: 0.4 to 0.6 ms for 3,500 characters with

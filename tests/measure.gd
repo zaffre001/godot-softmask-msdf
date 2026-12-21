@@ -33,6 +33,7 @@ func _ready() -> void:
 		var calls := await _twelve_panels(kind)
 		print("  12 cut panels, each a rectangle and a label, %s: %d" % [kind, calls - empty])
 	await _time_one_text()
+	await _time_short_texts()
 	get_tree().quit()
 
 ## CPU time to lay a long text out and to hand its letters to the rendering server, which happens again whenever it redraws
@@ -64,6 +65,34 @@ func _time_one_text() -> void:
 	print("\nOne MsdfText of %d characters with a shadow:" % node.text.length())
 	print("  lay out: %.1f ms, hand to the rendering server: %.2f ms" % [
 			float(t1 - t0) / 1000.0 / rounds, float(t2 - t1) / 1000.0 / rounds])
+	_clear()
+
+## CPU time a short text takes when its words change: to lay it out and to hand it to the rendering server.
+func _time_short_texts() -> void:
+	print("\nA short text whose words change, both together:")
+	for shape: String in ["Gold %d", "<color=#ffcc00>Gold</color> %d", "<b>Gold</b> <u>%d</u>"]:
+		_clear()
+		var font := MsdfFont.new()
+		font.source = _fresh_font(false)
+		var node := MsdfText.new()
+		node.font = font
+		node.font_size = 16.0
+		node.autowrap = false
+		node.size = Vector2(300, 22)
+		node.text = shape % 1234567890
+		_stage.add_child(node)
+		await _frames(2)
+		var rounds := 500
+		var best := 1 << 40
+		for _repeat in 10:
+			RenderingServer.canvas_item_clear(node.get_canvas_item())
+			var t0 := Time.get_ticks_usec()
+			for i in rounds:
+				node.text = shape % (i * 97)
+				node.call("_build")
+				node.call("_draw")
+			best = mini(best, Time.get_ticks_usec() - t0)
+		print("  %s: %.0f us" % [shape, float(best) / rounds])
 	_clear()
 
 ## A font file of its own, so no cache is shared with another measurement.

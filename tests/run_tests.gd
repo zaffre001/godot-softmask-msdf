@@ -56,7 +56,9 @@ func _run_all() -> void:
 	await _test_a_picture_alone()
 	await _test_style_sheet()
 	await _test_texts_batch()
-	await _test_plain_text_draws_like_tagged()
+	await _test_lines_draw_like_letters()
+	await _test_lines_draw_like_letters_in_a_mask()
+	await _test_tags_follow_the_node()
 	await _test_hdr_2d()
 	await _test_many_letters_still_batch()
 	await _test_modulate_fades_everything()
@@ -856,24 +858,39 @@ func _test_texts_batch() -> void:
 	var calls := await _calls() - empty
 	_check("text: 40 texts in one font, in 10 outline styles, draw in one call", calls <= 1, "%d calls" % calls)
 
-## A text with no tags is drawn by the text server a line at a time, one with tags letter by letter. The same words come out
-## the same both ways, and texts of the two kinds share a draw call.
-func _test_plain_text_draws_like_tagged() -> void:
+## Most texts are drawn by the text server, a line or a piece of one at a time, and the rest letter by letter. The same words
+## come out the same both ways, and texts of all kinds share a draw call.
+func _test_lines_draw_like_letters() -> void:
 	var latin := _font("res://demo/fonts/Inter-Regular.otf")
 	var hangul := _font("res://demo/fonts/LevelUp-Bold.ttf")
+	var icon := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	icon.fill(Color(1, 0.8, 0.1))
+	var sheet := MsdfSpriteSheet.new()
+	sheet.texture = ImageTexture.create_from_image(icon)
+	sheet.regions = {"coin": Rect2(0, 0, 16, 16)}
 	var words := ["Gold 1,250 AVATAR To", "Two\nlines\tand a tab", "한국어 낱말은 줄 끝에서 나뉘지 않습니다",
-			"Not in the font: \uE7F0 \uE7F1 end", "e\u0301 a\u0308 o\u0302"]
+			"<color=#ff8040>Gold</color> 1,250 <b>AV</b>AV", "<i>Lean</i> <b><i>both</i></b> <size=20>small</size> up",
+			"한국<b>어 낱말</b>은 <u>줄 끝</u>에서", "<sprite=coin> <alpha=0.5>12 <s>gone</s></alpha> <link=a>link</link>",
+			"<b>bold over\ntwo lines</b> <i>and\nlean</i>",
+			"Not in the font: \uE7F0 \uE7F1 end", "e<b>\u0301</b> split"]
+	var own_way := words.size() - 2
 	var pictures: Array[Image] = []
-	var by_line: Array[int] = [0, 0]
-	for tagged in 2:
+	var links: Array[Rect2] = []
+	var by_letter: Array[int] = [0, 0]
+	for forced in 2:
 		_clear()
+		# A font that is no distance field to the text server's knowledge has every letter placed here
+		for font: MsdfFont in [latin, hangul]:
+			font.get_font()
+			font._server_range = 0 if forced == 1 else -1
 		for i in words.size() * 2:
 			var node := MsdfText.new()
 			node.font = hangul if words[i / 2].contains("한") else latin
-			node.text = words[i / 2] + ("<b></b>" if tagged == 1 else "")
-			node.font_size = 32.0
+			node.text = words[i / 2]
+			node.sprites = sheet
+			node.font_size = 28.0
 			node.color = Color(1.0, 0.9, 0.5, 0.8)
-			node.position = Vector2(20 + (i % 2) * 620, 10 + (i / 2) * 140)
+			node.position = Vector2(10 + (i % 4) * 318, 6 + (i / 4) * 142)
 			node.size = Vector2(300, 130)
 			if i % 2 == 1:
 				node.outline_width = 1.5
@@ -884,26 +901,42 @@ func _test_plain_text_draws_like_tagged() -> void:
 				node.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 			_stage.add_child(node)
 			node.get_text_size()
-			if not (node.get("_line_starts") as PackedVector2Array).is_empty():
-				by_line[tagged] += 1
-		pictures.append(await _render("plain_and_tagged_%d" % tagged))
+			if (node.get("_line_starts") as PackedVector2Array).is_empty():
+				by_letter[forced] += 1
+			if i == 12:
+				var link := Rect2()
+				for rect: Rect2 in node.get_link_rects("a"):
+					link = rect if link.size == Vector2.ZERO else link.merge(rect)
+				links.append(link)
+		pictures.append(await _render("lines_and_letters_%d" % forced))
 	var worst := 0
+	var off := 0
 	var a := pictures[0].get_data()
 	var b := pictures[1].get_data()
 	for i in a.size():
-		worst = maxi(worst, absi(a[i] - b[i]))
-	_check("text: words with no tags draw as they do letter by letter", worst <= 2 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 5000,
-			"differ by up to %d" % worst)
-	# All but the words the font lacks a letter of
-	_check("text: and are drawn a line at a time", by_line[0] == words.size() * 2 - 2 and by_line[1] == 0,
-			"%d without tags, %d with" % [by_line[0], by_line[1]])
+		var apart := absi(a[i] - b[i])
+		worst = maxi(worst, apart)
+		if apart > 4:
+			off += 1
+	# Bold letters are placed to 1/512 of a pixel, which shows on a few pixels of their edges
+	_check("text: words the text server draws come out as they do letter by letter",
+			worst <= 16 and off < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 10000,
+			"differ by up to %d, %d by more than 4" % [worst, off])
+	_check("text: and it draws all but what it cannot", by_letter[0] == (words.size() - own_way) * 2 and by_letter[1] == words.size() * 2,
+			"letter by letter: %d, and %d when forced" % [by_letter[0], by_letter[1]])
+	_check("text: a link lies in the same place", links[0].size.x > 20.0 and links[0].is_equal_approx(links[1]),
+			"%s and %s" % [links[0], links[1]])
 
 	_clear()
+	for font: MsdfFont in [latin, hangul]:
+		font._server_range = -1
 	var empty := await _calls()
+	var kinds := ["Gold %d", "<b>Gold</b> <i>%d</i>", "<u>Gold</u> %d", "<sprite=coin> <color=red>%d</color>", "e<b>\u0301</b> %d"]
 	for i in 40:
 		var node := MsdfText.new()
 		node.font = latin
-		node.text = ["Gold %d", "<b>Gold</b> <i>%d</i>", "<u>Gold</u> %d"][i % 3] % i
+		node.text = kinds[i % kinds.size()] % i
+		node.sprites = sheet
 		node.font_size = 20.0
 		node.autowrap = false
 		node.position = Vector2(20 + (i % 4) * 310, 20 + (i / 4) * 60)
@@ -911,22 +944,97 @@ func _test_plain_text_draws_like_tagged() -> void:
 		node.shadow_color = Color(0, 0, 0, 1) if i % 2 == 0 else Color(0, 0, 0, 0)
 		_stage.add_child(node)
 	var calls := await _calls() - empty
-	_check("text: texts with and without tags draw in one call", calls <= 1, "%d calls" % calls)
+	_check("text: texts of every kind draw in one call", calls <= 1, "%d calls" % calls)
+
+## A mask and a light effect go by where a letter is, and bold and italic letters are drawn under a transform.
+func _test_lines_draw_like_letters_in_a_mask() -> void:
+	var font := _font("res://demo/fonts/LevelUp-Bold.ttf")
+	var pictures: Array[Image] = []
+	get_tree().paused = true
+	for forced in 2:
+		_clear()
+		font.get_font()
+		font._server_range = 0 if forced == 1 else -1
+		var mask := SoftMask.new()
+		mask.position = Vector2(60, 40)
+		mask.size = Vector2(700, 300)
+		mask.shape = SoftMask.MaskShape.ELLIPSE
+		mask.edge_blur = 60.0
+		_stage.add_child(mask)
+		for i in 3:
+			var node := MsdfText.new()
+			node.font = font
+			node.text = "<b>BOLD</b> <i>LEAN</i> <b><i>BOTH</i></b> PLAIN"
+			node.font_size = 64.0
+			node.autowrap = false
+			node.size = Vector2(700, 90)
+			node.position = Vector2(0, 5 + i * 100)
+			node.shadow_color = Color(1, 0, 0, 1)
+			node.effect = [MsdfText.Effect.NONE, MsdfText.Effect.AURORA, MsdfText.Effect.HOLOGRAM][i]
+			node.glow_width = 6.0
+			mask.add_child(node)
+		pictures.append(await _render("lines_and_letters_masked_%d" % forced))
+	get_tree().paused = false
+	font._server_range = -1
+	var worst := 0
+	var off := 0
+	var a := pictures[0].get_data()
+	var b := pictures[1].get_data()
+	for i in a.size():
+		var apart := absi(a[i] - b[i])
+		worst = maxi(worst, apart)
+		if apart > 4:
+			off += 1
+	_check("mask + text: bold and italic words the text server draws are cut and lit like single letters",
+			worst <= 16 and off < 200 and _ink(pictures[0], Rect2i(60, 40, 700, 300)) > 5000,
+			"differ by up to %d, %d by more than 4" % [worst, off])
+
+## A text remembers what its tags mean while only its words change, and must forget it when its own look does.
+func _test_tags_follow_the_node() -> void:
+	_clear()
+	var node := _text("<b>H</b><color=#0000ff>H</color>", Vector2(40, 40), 120.0, Vector2(400, 200))
+	node.color = Color(1, 0, 0)
+	await _render()
+	node.text = "<color=#0000ff>H</color><b>H</b>"
+	node.color = Color(0, 1, 0)
+	var img := await _render()
+	var box := Rect2i(40, 40, 400, 200)
+	var red := _count_colour(img, box, Color(1, 0, 0))
+	var green := _count_colour(img, box, Color(0, 1, 0))
+	var blue := _count_colour(img, box, Color(0, 0, 1))
+	_check("text: a tag follows the colour of its node", red == 0 and green > 1000 and blue > 1000,
+			"red=%d green=%d blue=%d" % [red, green, blue])
+	var before := node.get_text_size()
+	node.text = "<size=50%>H</size>"
+	var half := node.get_text_size()
+	node.font_size = 60.0
+	var quarter := node.get_text_size()
+	_check("text: and its size", is_equal_approx(half.y, quarter.y * 2.0) and half.y < before.y,
+			"%s then %s" % [half, quarter])
+	for i in 100:
+		node.text = "<color=#0000%02x>H</color>" % i
+		node.get_text_size()
+	var inner: Dictionary = (node.get("_base_style") as Dictionary)["inner"]
+	_check("text: a text with ever new tags remembers only some", inner.size() <= 32, "%d remembered" % inner.size())
 
 ## With HDR 2D, Godot converts what it reads from a texture of colours. The atlas holds distances and must be read as they are.
 func _test_hdr_2d() -> void:
 	_clear()
 	_text("Gold 1,250", Vector2(40, 40), 64.0)
-	_text("Gold <b></b>1,250", Vector2(40, 160), 64.0)
+	_text("Gold <b>1,250</b>", Vector2(40, 160), 64.0)
+	var letters := _text("Gold 1,250", Vector2(40, 280), 64.0)
+	letters.font.get_font()
+	letters.font._server_range = 0
 	var usual := await _render()
 	get_viewport().use_hdr_2d = true
 	var hdr := await _render("hdr_2d")
 	get_viewport().use_hdr_2d = false
-	for i in 2:
+	for i in 3:
 		var box := Rect2i(40, 40 + i * 120, 600, 110)
 		var a := _bright(usual, box)
 		var b := _bright(hdr, box)
-		_check(["text: words with no tags keep their weight with HDR 2D", "text: and so do words with tags"][i],
+		_check(["text: words with no tags keep their weight with HDR 2D", "text: and so do words with tags",
+				"text: and words drawn letter by letter"][i],
 				a > 1000 and absi(a - b) < a / 20, "%d bright pixels, %d with HDR 2D" % [a, b])
 
 ## Pixels nearly as bright as white, which is the same colour in and out of HDR 2D.
@@ -1054,7 +1162,7 @@ func _test_text_changes_in_place() -> void:
 			is_equal_approx(after.x - before.x, 100.0) and is_equal_approx(after.y - before.y, 100.0),
 			"moved %s" % str(after - before))
 
-	node.text = "<b>H</b>"
+	node.text = "<u>H</u>"
 	node.get_text_size()
 	var font: MsdfFont = node.font
 	var atlas_before: RID = (node.get("_run_textures") as Array)[0]

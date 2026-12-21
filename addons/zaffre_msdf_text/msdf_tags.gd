@@ -7,7 +7,12 @@ extends RefCounted
 const KIND_TEXT := 0
 const KIND_SPRITE := 1
 
-## The look of one run. Sizes are in pixels of the node.
+const CLOSING := {"/b": true, "/i": true, "/u": true, "/s": true, "/color": true, "/alpha": true, "/size": true, "/link": true}
+## How many tags one style remembers. A text that makes up a new colour every frame would fill the memory otherwise.
+const MOST_INNER := 32
+
+## The look of one run. Sizes are in pixels of the node. "inner" holds the styles that tags inside this one led to, by the
+## tag, so a text whose words change but not its tags reads each tag once.
 static func default_style(size: float, color: Color) -> Dictionary:
 	return {
 		"color": color,
@@ -18,11 +23,28 @@ static func default_style(size: float, color: Color) -> Dictionary:
 		"underline": false,
 		"strike": false,
 		"link": "",
+		"inner": {},
 	}
 
-## Splits a text into runs. Returns [{kind, text/id, tint, style}].
-static func parse(text: String, base_size: float, base_color: Color, rich: bool, sheet: MsdfStyleSheet) -> Array:
-	var base := default_style(base_size, base_color)
+## A style to change a little: a copy that has remembered no tags.
+static func _inside(style: Dictionary) -> Dictionary:
+	var out := style.duplicate()
+	out["inner"] = {}
+	out.erase("look")
+	return out
+
+## Puts a style that [param tag] led to on the stack, and remembers it for the next time the tag is read inside the same style.
+static func _enter(stack: Array[Dictionary], from: Dictionary, tag: String, style: Dictionary) -> void:
+	var inner: Dictionary = from["inner"]
+	if inner.size() >= MOST_INNER:
+		inner.clear()
+	inner[tag] = style
+	stack.append(style)
+
+## Splits a text into runs. Returns [{kind, text/id, tint, style}]. The style of text outside any tag is [param base], one
+## that [method default_style] made from the size and the colour; it may be kept and given again.
+static func parse(text: String, base_size: float, base_color: Color, rich: bool, sheet: MsdfStyleSheet,
+		base: Dictionary = default_style(base_size, base_color)) -> Array:
 	if not rich:
 		return [{"kind": KIND_TEXT, "text": text, "style": base}]
 	# Without a "<" there is nothing to read
@@ -52,7 +74,9 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 			pending += text.substr(at)
 			break
 		var body := text.substr(at + 1, close - at - 1)
-		var lower := body.to_lower()
+		var style: Dictionary = stack[stack.size() - 1]
+		var known: Variant = style["inner"].get(body) if not noparse else null
+		var lower := body.to_lower() if known == null else ""
 		if noparse:
 			if lower == "/noparse":
 				noparse = false
@@ -62,7 +86,16 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 				at += 1
 			continue
 		var handled := true
-		var style: Dictionary = stack[stack.size() - 1]
+		if known != null or CLOSING.has(lower):
+			if not pending.is_empty():
+				out.append({"kind": KIND_TEXT, "text": pending, "style": style})
+				pending = ""
+			if known != null:
+				stack.append(known)
+			elif stack.size() > 1:
+				stack.resize(stack.size() - 1)
+			at = close + 1
+			continue
 		match true:
 			_ when lower == "noparse":
 				noparse = true
@@ -71,43 +104,38 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 			_ when lower in ["b", "i", "u", "s"]:
 				_flush(out, pending, style)
 				pending = ""
-				var next := style.duplicate()
+				var next := _inside(style)
 				match lower:
 					"b": next["bold"] = true
 					"i": next["italic"] = true
 					"u": next["underline"] = true
 					"s": next["strike"] = true
-				stack.append(next)
-			_ when lower in ["/b", "/i", "/u", "/s", "/color", "/alpha", "/size", "/link"]:
-				_flush(out, pending, style)
-				pending = ""
-				if stack.size() > 1:
-					stack.resize(stack.size() - 1)
+				_enter(stack, style, body, next)
 			_ when lower.begins_with("color=") or body.begins_with("#"):
 				_flush(out, pending, style)
 				pending = ""
 				var value := body.substr(6) if lower.begins_with("color=") else body
-				var next := style.duplicate()
+				var next := _inside(style)
 				next["color"] = _parse_color(value, style["color"])
-				stack.append(next)
+				_enter(stack, style, body, next)
 			_ when lower.begins_with("alpha="):
 				_flush(out, pending, style)
 				pending = ""
-				var next := style.duplicate()
+				var next := _inside(style)
 				next["alpha"] = _parse_alpha(body.substr(6), style["alpha"])
-				stack.append(next)
+				_enter(stack, style, body, next)
 			_ when lower.begins_with("size="):
 				_flush(out, pending, style)
 				pending = ""
-				var next := style.duplicate()
+				var next := _inside(style)
 				next["size"] = _parse_size(body.substr(5), style["size"], base_size)
-				stack.append(next)
+				_enter(stack, style, body, next)
 			_ when lower.begins_with("link="):
 				_flush(out, pending, style)
 				pending = ""
-				var next := style.duplicate()
+				var next := _inside(style)
 				next["link"] = _unquote(body.substr(5))
-				stack.append(next)
+				_enter(stack, style, body, next)
 			_ when lower.begins_with("sprite=") or lower.begins_with("sprite "):
 				_flush(out, pending, style)
 				pending = ""
@@ -121,7 +149,7 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 					pending = ""
 					var closing := found.closing if not found.closing.is_empty() else _closers_for(found.opening)
 					style_closers.append(closing)
-					# The opening tags are read as if they stood here
+					# The opening tags are read as if they stood here. The style sheet may change, so nothing is remembered
 					var inner := parse(found.opening + "x", style["size"], style["color"], true, sheet)
 					stack.append(_style_after(inner, style))
 			_ when lower == "/style":
@@ -148,10 +176,10 @@ static func _flush(out: Array, pending: String, style: Dictionary) -> void:
 static func _style_after(runs: Array, from: Dictionary) -> Dictionary:
 	for run: Dictionary in runs:
 		if run["kind"] == KIND_TEXT:
-			var style: Dictionary = run["style"].duplicate()
+			var style := _inside(run["style"])
 			style["link"] = from["link"]
 			return style
-	return from.duplicate()
+	return _inside(from)
 
 static func _closers_for(opening: String) -> String:
 	var names: Array[String] = []

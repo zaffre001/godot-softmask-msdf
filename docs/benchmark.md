@@ -37,15 +37,18 @@ For 1,000 texts, as the range over the three renderers:
 | Draw calls, plain | 1 | 1 | 1 | 1 |
 | Draw calls, outlined | 2,000 | 1 on Compatibility, 2,000 on Forward+ and Mobile | 2,000 | 1 |
 | Main thread, standing still, ms | under 0.2 | under 0.2 | under 0.2 | under 0.2 |
-| Main thread, moving, ms | 1.2 to 1.4 | 1.4 to 1.6 | 1.8 to 2.7 | 1.6 |
-| Main thread, a new text every frame, ms | 22 to 29 | 23 to 28 | 35 to 46 | 83 to 97 |
-| From making them to the first frame drawn, ms | 73 to 93 | 97 to 147 | 128 to 172 | 283 to 362 |
+| Main thread, moving, ms | 1.4 to 1.5 | 1.4 to 1.8 | 2.6 to 2.8 | 1.6 to 2.0 |
+| Main thread, a new text every frame, ms | 23 to 29 | 28 | 45 to 48 | 29 to 31 |
+| From making them to the first frame drawn, ms | 79 to 124 | 115 to 125 | 123 to 178 | 169 to 199 |
 
 - **Draw calls.** Plain, all four batch. An outline splits a `Label` or a `RichTextLabel` into two passes, one for the outline and one for the face, so 1,000 outlined texts take 2,000 calls. Godot's MSDF labels batch with their outlines on Compatibility, and split like the others on Forward+ and Mobile, which keep the outline width in the batch. MSDF Text draws outline and face in one pass and carries the outline in an instance uniform, so it takes one call on all three.
 - **Standing still and moving.** The four cost the main thread about the same. A text that does not change costs nothing on the main thread, and moving one costs about a microsecond. Before 0.1.5, every MSDF Text ran `_process` every frame for its light effect, effect or not. That cost 1,000 still texts 0.8 ms a frame, and they now take no more than the others.
-- **Changing the text.** This is where MSDF Text is slow. A new text is laid out again, and the layout is GDScript: about 0.1 ms for a line such as "Gold 1,250", three to four times what a `Label` takes. Before 0.1.7 it took 0.16 ms, six to seven times a `Label`: 1,000 texts took 156 to 172 ms a frame, and now take 83 to 97. (0.1.7 took 98 to 102 when it was measured; run side by side, 0.1.8 is no faster on texts this short, so that difference is the machine.) Making a text and drawing it the first time takes about 0.3 ms, against about 0.1 ms. So for hundreds of numbers that change every frame, `Label` is still the cheaper node. MSDF Text suits texts that change now and then, and it costs nothing while they don't.
-- **Render CPU.** On Compatibility, 1,000 outlined MSDF Texts took 6.6 ms against 33.7 ms for `Label`s, because they draw in one call rather than 2,000. Plain, MSDF Text took a little more than a `Label` (7.2 ms against 5.8 ms). On Forward+ and Mobile this column is many times smaller, so it does not measure the same work there, but it shows the same pattern: plain, MSDF Text takes about one and a half times what a `Label` does, and outlined, about half. Do not compare this column across renderers.
-- **GPU.** On the software GPU, a distance field costs more per pixel than a bitmap: plain, 1,000 MSDF Texts took 24 to 29 ms, Godot's MSDF labels 27 to 38, and `Label`s 11 to 17. Outlined, MSDF Text took 24 to 29 ms, no more than outlined `Label`s (27 to 42) and less than half of what Godot's MSDF labels took (60 to 69), because it draws outline and face in one pass and they draw two. A real GPU spends far less on this shader arithmetic, so take only the comparison between kinds from this column, and even that loosely.
+- **Changing the text.** A new text is laid out again, and where that was three to four times as slow as a `Label` in 0.1.8 (83 to 97 ms for these 1,000 texts), it now takes about as long as Godot's MSDF labels and less than `RichTextLabel`. The addon no longer places each letter in GDScript: it works out where the lines go, and the text server hands the letters over a line at a time. On its own, a line such as "Gold 1,250" takes 14 to 21 µs to lay out and draw again.
+- **Tags.** The texts in the tables have none. A line with tags is handed over in stretches of one look, so each tag costs a little: `<color=#ffcc00>Gold</color> 1,250` takes 27 to 41 µs, and a line with a bold and an underlined word 46 to 65 µs ([`tests/measure.gd`](../tests/measure.gd)). 1,000 texts with one coloured word each, all changing every frame, took 47 to 54 ms of the main thread in two runs, against 110 to 117 for 0.1.8 and 46 to 47 for `RichTextLabel`.
+- **The slow way.** The addon still places each letter itself, at 60 to 90 µs for such a line, where a text has a character that comes from a fallback font, that no font has, or that found no room on the first page of the atlas (`atlas_size`), and where one letter belongs to two tags, as an accent coloured apart from its letter does. The picture is the same.
+- **Making a text.** From making a text to its first frame takes 0.17 to 0.2 ms, against about 0.1 ms for a `Label`; 0.1.8 took 0.28 to 0.36 ms.
+- **Render CPU.** On Compatibility, 1,000 outlined MSDF Texts took 7.4 ms against 33.9 ms for `Label`s, because they draw in one call rather than 2,000. Plain, MSDF Text took more than a `Label` (7.7 ms against 4.9 ms). On Forward+ and Mobile this column is many times smaller, so it does not measure the same work there, but it shows the same pattern: plain, MSDF Text takes about one and a half times what a `Label` does, and outlined, a half to three quarters. Do not compare this column across renderers.
+- **GPU.** On the software GPU, a distance field costs more per pixel than a bitmap: plain, 1,000 MSDF Texts took 27 to 30 ms, Godot's MSDF labels 28 to 33, and `Label`s 12 to 15. Outlined, MSDF Text took 24 to 30 ms, no more than outlined `Label`s (29 to 43) and less than half of what Godot's MSDF labels took (63 to 66), because it draws outline and face in one pass and they draw two. A real GPU spends far less on this shader arithmetic, so take only the comparison between kinds from this column, and even that loosely.
 
 ## Compatibility (OpenGL 3.3)
 
@@ -64,78 +67,78 @@ Godot 4.8-stable (official), gl_compatibility renderer on opengl3 (llvmpipe (LLV
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 8.31 | 13.01 | 8.32 | 10.26 |
-| 200, moving | 8.38 | 13.09 | 8.14 | 9.84 |
-| 200, changing | 13.96 | 18.05 | 16.19 | 29.78 |
-| 200, outlined, still | 20.49 | 19.42 | 20.90 | 11.30 |
-| 200, outlined, moving | 21.85 | 19.80 | 22.68 | 10.62 |
-| 200, outlined, changing | 29.07 | 27.98 | 27.32 | 32.29 |
-| 1000, still | 20.86 | 42.40 | 22.62 | 33.51 |
-| 1000, moving | 21.66 | 43.55 | 25.12 | 34.94 |
-| 1000, changing | 54.66 | 79.11 | 72.81 | 136.85 |
-| 1000, outlined, still | 47.25 | 72.46 | 45.21 | 32.87 |
-| 1000, outlined, moving | 47.61 | 78.39 | 50.51 | 35.12 |
-| 1000, outlined, changing | 80.58 | 122.06 | 95.37 | 121.76 |
+| 200, still | 7.83 | 11.49 | 7.17 | 10.28 |
+| 200, moving | 7.49 | 12.83 | 7.97 | 10.52 |
+| 200, changing | 13.15 | 18.69 | 15.17 | 17.67 |
+| 200, outlined, still | 21.20 | 17.92 | 20.80 | 10.63 |
+| 200, outlined, moving | 21.52 | 19.03 | 20.99 | 10.60 |
+| 200, outlined, changing | 29.51 | 29.34 | 27.40 | 16.54 |
+| 1000, still | 18.49 | 37.43 | 23.33 | 35.00 |
+| 1000, moving | 20.94 | 39.96 | 25.36 | 34.93 |
+| 1000, changing | 46.39 | 81.63 | 71.01 | 70.88 |
+| 1000, outlined, still | 47.34 | 69.94 | 47.18 | 34.23 |
+| 1000, outlined, moving | 49.29 | 83.62 | 51.30 | 37.17 |
+| 1000, outlined, changing | 81.21 | 122.64 | 107.31 | 72.88 |
 
 **Main thread, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 0.11 | 0.12 | 0.12 | 0.10 |
-| 200, moving | 0.35 | 0.42 | 0.49 | 0.31 |
-| 200, changing | 5.09 | 4.80 | 7.25 | 18.13 |
-| 200, outlined, still | 0.12 | 0.11 | 0.12 | 0.10 |
-| 200, outlined, moving | 0.46 | 0.42 | 0.67 | 0.34 |
-| 200, outlined, changing | 5.90 | 5.66 | 8.33 | 19.88 |
-| 1000, still | 0.12 | 0.13 | 0.12 | 0.12 |
-| 1000, moving | 1.43 | 1.61 | 2.68 | 1.64 |
-| 1000, changing | 28.69 | 28.29 | 45.85 | 97.05 |
-| 1000, outlined, still | 0.12 | 0.12 | 0.10 | 0.11 |
-| 1000, outlined, moving | 1.61 | 1.67 | 2.76 | 1.60 |
-| 1000, outlined, changing | 30.40 | 29.18 | 45.62 | 83.73 |
+| 200, still | 0.10 | 0.10 | 0.09 | 0.10 |
+| 200, moving | 0.29 | 0.36 | 0.47 | 0.34 |
+| 200, changing | 4.63 | 5.10 | 6.66 | 5.51 |
+| 200, outlined, still | 0.12 | 0.12 | 0.13 | 0.11 |
+| 200, outlined, moving | 0.46 | 0.40 | 0.65 | 0.37 |
+| 200, outlined, changing | 6.12 | 5.80 | 8.66 | 5.01 |
+| 1000, still | 0.10 | 0.10 | 0.13 | 0.13 |
+| 1000, moving | 1.44 | 1.42 | 2.77 | 1.64 |
+| 1000, changing | 23.29 | 28.04 | 45.20 | 30.41 |
+| 1000, outlined, still | 0.12 | 0.11 | 0.12 | 0.12 |
+| 1000, outlined, moving | 1.73 | 1.88 | 3.00 | 1.62 |
+| 1000, outlined, changing | 30.05 | 29.87 | 53.24 | 31.45 |
 
 **Render CPU, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 1.40 | 1.42 | 1.49 | 1.52 |
-| 200, moving | 1.33 | 1.41 | 1.37 | 1.33 |
-| 200, changing | 1.54 | 1.52 | 1.59 | 1.90 |
-| 200, outlined, still | 10.23 | 2.34 | 10.81 | 1.65 |
-| 200, outlined, moving | 10.78 | 2.40 | 11.64 | 1.58 |
-| 200, outlined, changing | 11.13 | 2.73 | 7.79 | 2.06 |
-| 1000, still | 5.81 | 6.19 | 7.72 | 7.20 |
-| 1000, moving | 5.54 | 6.23 | 7.82 | 6.87 |
-| 1000, changing | 8.09 | 8.59 | 8.81 | 9.39 |
-| 1000, outlined, still | 33.65 | 10.78 | 32.63 | 6.59 |
-| 1000, outlined, moving | 33.41 | 10.99 | 34.73 | 6.77 |
-| 1000, outlined, changing | 28.71 | 13.80 | 27.00 | 8.39 |
+| 200, still | 1.30 | 1.32 | 1.24 | 1.58 |
+| 200, moving | 1.15 | 1.43 | 1.36 | 1.51 |
+| 200, changing | 1.46 | 1.62 | 1.53 | 1.91 |
+| 200, outlined, still | 10.67 | 2.14 | 10.71 | 1.56 |
+| 200, outlined, moving | 10.54 | 2.12 | 10.35 | 1.45 |
+| 200, outlined, changing | 11.20 | 2.88 | 7.43 | 1.69 |
+| 1000, still | 4.85 | 5.25 | 8.15 | 7.68 |
+| 1000, moving | 5.11 | 5.22 | 7.87 | 6.86 |
+| 1000, changing | 6.55 | 8.57 | 7.79 | 9.50 |
+| 1000, outlined, still | 33.91 | 9.98 | 32.73 | 7.39 |
+| 1000, outlined, moving | 34.12 | 12.05 | 34.39 | 7.49 |
+| 1000, outlined, changing | 29.08 | 14.29 | 31.25 | 9.39 |
 
 **GPU, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 4.59 | 9.06 | 4.69 | 6.83 |
-| 200, moving | 4.27 | 9.03 | 4.26 | 6.46 |
-| 200, changing | 5.11 | 9.53 | 5.28 | 7.92 |
-| 200, outlined, still | 16.08 | 15.65 | 16.52 | 7.29 |
-| 200, outlined, moving | 16.88 | 15.56 | 17.57 | 6.84 |
-| 200, outlined, changing | 18.57 | 18.50 | 14.86 | 8.44 |
-| 1000, still | 16.79 | 37.83 | 18.10 | 29.14 |
-| 1000, moving | 15.92 | 37.48 | 17.80 | 28.86 |
-| 1000, changing | 21.47 | 46.37 | 22.07 | 35.40 |
-| 1000, outlined, still | 42.26 | 68.63 | 40.72 | 28.65 |
-| 1000, outlined, moving | 41.57 | 71.95 | 43.06 | 29.50 |
-| 1000, outlined, changing | 45.95 | 88.42 | 45.02 | 34.19 |
+| 200, still | 4.32 | 8.08 | 3.98 | 6.90 |
+| 200, moving | 4.00 | 8.90 | 4.09 | 6.76 |
+| 200, changing | 4.88 | 9.81 | 4.86 | 8.48 |
+| 200, outlined, still | 16.70 | 14.21 | 16.40 | 7.18 |
+| 200, outlined, moving | 16.65 | 14.93 | 15.96 | 6.84 |
+| 200, outlined, changing | 18.81 | 19.32 | 14.44 | 7.81 |
+| 1000, still | 14.58 | 33.27 | 18.53 | 30.38 |
+| 1000, moving | 15.51 | 34.06 | 17.68 | 28.84 |
+| 1000, changing | 18.97 | 48.65 | 21.25 | 36.11 |
+| 1000, outlined, still | 42.70 | 65.62 | 42.33 | 30.20 |
+| 1000, outlined, moving | 42.82 | 76.59 | 43.56 | 31.14 |
+| 1000, outlined, changing | 46.11 | 87.81 | 49.06 | 37.02 |
 
 **From making the nodes to their first frame drawn, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200 | 24.4 | 35.5 | 41.0 | 64.3 |
-| 200, outlined | 50.1 | 42.4 | 45.1 | 59.6 |
-| 1000 | 93.4 | 146.9 | 168.1 | 362.4 |
-| 1000, outlined | 119.9 | 186.3 | 148.7 | 290.2 |
+| 200 | 31.0 | 34.5 | 31.7 | 38.2 |
+| 200, outlined | 45.0 | 42.9 | 44.2 | 43.7 |
+| 1000 | 78.5 | 114.6 | 132.1 | 199.0 |
+| 1000, outlined | 123.0 | 156.7 | 169.4 | 147.0 |
 
 ## Forward+ (Vulkan)
 
@@ -154,78 +157,78 @@ Godot 4.8-stable (official), forward_plus renderer on vulkan (llvmpipe (LLVM 20.
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 9.59 | 12.18 | 7.99 | 10.61 |
-| 200, moving | 9.03 | 12.31 | 8.72 | 11.01 |
-| 200, changing | 12.37 | 15.45 | 14.65 | 28.32 |
-| 200, outlined, still | 15.48 | 21.64 | 16.76 | 10.72 |
-| 200, outlined, moving | 16.49 | 23.24 | 15.83 | 10.94 |
-| 200, outlined, changing | 21.88 | 29.37 | 24.72 | 26.90 |
-| 1000, still | 17.30 | 34.35 | 17.86 | 30.85 |
-| 1000, moving | 19.27 | 35.77 | 19.21 | 34.05 |
-| 1000, changing | 43.31 | 63.51 | 56.72 | 126.02 |
-| 1000, outlined, still | 41.13 | 70.12 | 40.53 | 30.82 |
-| 1000, outlined, moving | 42.09 | 68.99 | 41.14 | 33.34 |
-| 1000, outlined, changing | 73.88 | 101.34 | 90.44 | 114.84 |
+| 200, still | 10.11 | 12.50 | 9.77 | 12.74 |
+| 200, moving | 9.82 | 13.84 | 11.33 | 12.68 |
+| 200, changing | 15.78 | 20.08 | 19.34 | 20.51 |
+| 200, outlined, still | 20.22 | 27.12 | 19.72 | 14.26 |
+| 200, outlined, moving | 20.86 | 28.81 | 20.23 | 14.43 |
+| 200, outlined, changing | 27.44 | 35.24 | 30.26 | 21.03 |
+| 1000, still | 20.12 | 38.41 | 20.16 | 37.13 |
+| 1000, moving | 22.50 | 39.80 | 22.65 | 37.61 |
+| 1000, changing | 52.20 | 72.36 | 71.81 | 72.01 |
+| 1000, outlined, still | 49.00 | 73.17 | 45.07 | 31.61 |
+| 1000, outlined, moving | 46.03 | 81.94 | 44.76 | 37.86 |
+| 1000, outlined, changing | 81.30 | 117.66 | 99.30 | 70.23 |
 
 **Main thread, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 0.12 | 0.10 | 0.11 | 0.10 |
-| 200, moving | 0.29 | 0.33 | 0.40 | 0.28 |
-| 200, changing | 3.74 | 3.56 | 5.72 | 15.75 |
-| 200, outlined, still | 0.10 | 0.10 | 0.10 | 0.10 |
-| 200, outlined, moving | 0.34 | 0.39 | 0.47 | 0.28 |
-| 200, outlined, changing | 4.50 | 4.68 | 6.51 | 14.89 |
-| 1000, still | 0.11 | 0.13 | 0.12 | 0.11 |
-| 1000, moving | 1.21 | 1.43 | 1.83 | 1.55 |
-| 1000, changing | 22.19 | 23.18 | 34.96 | 86.69 |
-| 1000, outlined, still | 0.14 | 0.13 | 0.14 | 0.12 |
-| 1000, outlined, moving | 1.68 | 1.62 | 2.60 | 1.53 |
-| 1000, outlined, changing | 27.87 | 23.90 | 45.31 | 78.83 |
+| 200, still | 0.12 | 0.11 | 0.12 | 0.12 |
+| 200, moving | 0.37 | 0.40 | 0.67 | 0.45 |
+| 200, changing | 5.00 | 5.23 | 8.21 | 6.07 |
+| 200, outlined, still | 0.19 | 0.17 | 0.14 | 0.18 |
+| 200, outlined, moving | 0.53 | 0.53 | 0.70 | 0.55 |
+| 200, outlined, changing | 6.40 | 6.42 | 9.31 | 6.35 |
+| 1000, still | 0.14 | 0.14 | 0.12 | 0.18 |
+| 1000, moving | 1.54 | 1.66 | 2.59 | 1.80 |
+| 1000, changing | 28.83 | 27.73 | 47.19 | 31.25 |
+| 1000, outlined, still | 0.17 | 0.14 | 0.14 | 0.15 |
+| 1000, outlined, moving | 1.91 | 1.94 | 2.97 | 1.88 |
+| 1000, outlined, changing | 31.92 | 31.04 | 49.90 | 30.68 |
 
 **Render CPU, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 0.15 | 0.14 | 0.14 | 0.14 |
-| 200, moving | 0.13 | 0.14 | 0.16 | 0.14 |
-| 200, changing | 0.13 | 0.13 | 0.17 | 0.18 |
-| 200, outlined, still | 0.26 | 0.27 | 0.38 | 0.13 |
-| 200, outlined, moving | 0.28 | 0.29 | 0.30 | 0.13 |
-| 200, outlined, changing | 0.28 | 0.28 | 0.31 | 0.16 |
-| 1000, still | 0.56 | 0.85 | 0.79 | 0.85 |
-| 1000, moving | 0.61 | 0.88 | 0.93 | 0.99 |
-| 1000, changing | 0.75 | 0.89 | 1.03 | 1.13 |
-| 1000, outlined, still | 1.77 | 1.70 | 2.13 | 0.87 |
-| 1000, outlined, moving | 1.77 | 1.66 | 2.05 | 0.92 |
-| 1000, outlined, changing | 1.77 | 1.52 | 2.07 | 1.02 |
+| 200, still | 0.18 | 0.17 | 0.22 | 0.23 |
+| 200, moving | 0.17 | 0.19 | 0.29 | 0.25 |
+| 200, changing | 0.19 | 0.20 | 0.27 | 0.24 |
+| 200, outlined, still | 0.45 | 0.45 | 0.53 | 0.29 |
+| 200, outlined, moving | 0.42 | 0.43 | 0.50 | 0.27 |
+| 200, outlined, changing | 0.42 | 0.42 | 0.48 | 0.24 |
+| 1000, still | 0.91 | 1.00 | 1.17 | 1.33 |
+| 1000, moving | 0.91 | 1.04 | 1.19 | 1.36 |
+| 1000, changing | 1.11 | 1.07 | 1.51 | 1.18 |
+| 1000, outlined, still | 2.19 | 1.82 | 2.52 | 1.09 |
+| 1000, outlined, moving | 2.02 | 2.01 | 2.34 | 1.20 |
+| 1000, outlined, changing | 2.05 | 2.00 | 2.36 | 1.11 |
 
 **GPU, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 3.33 | 6.40 | 2.74 | 5.29 |
-| 200, moving | 2.92 | 6.35 | 2.81 | 5.44 |
-| 200, changing | 3.15 | 6.40 | 3.32 | 6.66 |
-| 200, outlined, still | 9.43 | 15.43 | 10.33 | 5.35 |
-| 200, outlined, moving | 9.93 | 16.49 | 9.43 | 5.43 |
-| 200, outlined, changing | 10.87 | 18.13 | 11.80 | 6.31 |
-| 1000, still | 10.90 | 27.19 | 11.20 | 23.91 |
-| 1000, moving | 11.49 | 27.37 | 10.66 | 25.57 |
-| 1000, changing | 14.17 | 33.11 | 14.35 | 31.60 |
-| 1000, outlined, still | 30.70 | 60.52 | 29.96 | 23.75 |
-| 1000, outlined, moving | 30.14 | 58.07 | 28.34 | 24.63 |
-| 1000, outlined, changing | 35.51 | 67.83 | 34.84 | 28.54 |
+| 200, still | 3.42 | 6.58 | 3.29 | 6.21 |
+| 200, moving | 3.20 | 7.11 | 3.56 | 5.90 |
+| 200, changing | 3.85 | 7.93 | 4.07 | 7.43 |
+| 200, outlined, still | 11.99 | 18.67 | 11.84 | 6.80 |
+| 200, outlined, moving | 12.15 | 20.00 | 11.84 | 6.64 |
+| 200, outlined, changing | 13.05 | 20.96 | 13.25 | 7.59 |
+| 1000, still | 12.39 | 30.36 | 12.41 | 28.45 |
+| 1000, moving | 13.06 | 30.26 | 12.29 | 27.42 |
+| 1000, changing | 15.39 | 36.59 | 16.00 | 32.57 |
+| 1000, outlined, still | 36.08 | 62.95 | 32.94 | 24.04 |
+| 1000, outlined, moving | 32.40 | 68.82 | 30.54 | 27.70 |
+| 1000, outlined, changing | 37.62 | 75.33 | 36.92 | 31.35 |
 
 **From making the nodes to their first frame drawn, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200 | 27.7 | 20.9 | 27.3 | 58.8 |
-| 200, outlined | 42.0 | 36.5 | 35.7 | 52.2 |
-| 1000 | 73.2 | 97.0 | 128.0 | 305.0 |
-| 1000, outlined | 164.6 | 173.6 | 152.7 | 355.2 |
+| 200 | 35.4 | 21.3 | 39.7 | 32.4 |
+| 200, outlined | 56.5 | 51.0 | 66.5 | 48.6 |
+| 1000 | 123.6 | 124.5 | 178.1 | 196.6 |
+| 1000, outlined | 154.4 | 184.4 | 146.6 | 167.2 |
 
 ## Mobile (Vulkan)
 
@@ -244,75 +247,75 @@ Godot 4.8-stable (official), mobile renderer on vulkan (llvmpipe (LLVM 20.1.2, 2
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 7.89 | 12.11 | 9.23 | 12.09 |
-| 200, moving | 8.35 | 13.23 | 9.55 | 11.97 |
-| 200, changing | 13.05 | 18.99 | 16.28 | 30.17 |
-| 200, outlined, still | 16.93 | 22.93 | 15.08 | 10.85 |
-| 200, outlined, moving | 17.83 | 23.69 | 15.39 | 12.02 |
-| 200, outlined, changing | 21.72 | 28.08 | 23.99 | 29.17 |
-| 1000, still | 17.04 | 36.38 | 17.93 | 31.35 |
-| 1000, moving | 18.22 | 37.38 | 20.17 | 33.30 |
-| 1000, changing | 46.99 | 66.55 | 62.70 | 120.73 |
-| 1000, outlined, still | 36.23 | 69.22 | 38.05 | 30.69 |
-| 1000, outlined, moving | 36.85 | 72.27 | 38.69 | 30.88 |
-| 1000, outlined, changing | 69.00 | 105.79 | 91.74 | 119.83 |
+| 200, still | 10.30 | 13.82 | 9.58 | 12.45 |
+| 200, moving | 9.38 | 14.36 | 9.59 | 13.30 |
+| 200, changing | 14.97 | 19.62 | 17.38 | 18.21 |
+| 200, outlined, still | 20.19 | 25.83 | 18.44 | 12.36 |
+| 200, outlined, moving | 19.24 | 26.47 | 18.27 | 12.20 |
+| 200, outlined, changing | 26.68 | 33.37 | 27.55 | 19.18 |
+| 1000, still | 20.28 | 36.12 | 20.43 | 35.70 |
+| 1000, moving | 20.77 | 41.40 | 22.78 | 37.08 |
+| 1000, changing | 47.61 | 72.70 | 72.84 | 69.76 |
+| 1000, outlined, still | 39.84 | 75.75 | 43.86 | 38.98 |
+| 1000, outlined, moving | 41.63 | 77.03 | 47.33 | 36.96 |
+| 1000, outlined, changing | 77.19 | 117.93 | 106.20 | 68.50 |
 
 **Main thread, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 0.09 | 0.12 | 0.11 | 0.11 |
-| 200, moving | 0.27 | 0.38 | 0.51 | 0.34 |
-| 200, changing | 4.03 | 4.83 | 6.38 | 16.70 |
-| 200, outlined, still | 0.11 | 0.11 | 0.09 | 0.10 |
-| 200, outlined, moving | 0.40 | 0.41 | 0.41 | 0.34 |
-| 200, outlined, changing | 4.41 | 4.37 | 6.32 | 16.08 |
-| 1000, still | 0.11 | 0.15 | 0.11 | 0.11 |
-| 1000, moving | 1.20 | 1.58 | 2.27 | 1.56 |
-| 1000, changing | 25.17 | 24.49 | 40.19 | 82.87 |
-| 1000, outlined, still | 0.12 | 0.13 | 0.12 | 0.13 |
-| 1000, outlined, moving | 1.38 | 1.64 | 2.35 | 1.44 |
-| 1000, outlined, changing | 25.75 | 26.74 | 45.58 | 82.69 |
+| 200, still | 0.13 | 0.12 | 0.11 | 0.12 |
+| 200, moving | 0.34 | 0.44 | 0.50 | 0.47 |
+| 200, changing | 4.90 | 4.83 | 6.97 | 4.98 |
+| 200, outlined, still | 0.15 | 0.15 | 0.12 | 0.11 |
+| 200, outlined, moving | 0.46 | 0.50 | 0.61 | 0.37 |
+| 200, outlined, changing | 6.21 | 6.05 | 7.87 | 5.48 |
+| 1000, still | 0.14 | 0.13 | 0.14 | 0.15 |
+| 1000, moving | 1.47 | 1.75 | 2.71 | 1.96 |
+| 1000, changing | 25.32 | 27.88 | 48.15 | 28.76 |
+| 1000, outlined, still | 0.13 | 0.14 | 0.14 | 0.16 |
+| 1000, outlined, moving | 1.66 | 1.75 | 2.98 | 1.73 |
+| 1000, outlined, changing | 29.44 | 30.45 | 53.23 | 28.67 |
 
 **Render CPU, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 0.12 | 0.17 | 0.20 | 0.18 |
-| 200, moving | 0.12 | 0.19 | 0.20 | 0.17 |
-| 200, changing | 0.15 | 0.19 | 0.21 | 0.24 |
-| 200, outlined, still | 0.33 | 0.33 | 0.28 | 0.14 |
-| 200, outlined, moving | 0.32 | 0.32 | 0.28 | 0.18 |
-| 200, outlined, changing | 0.28 | 0.28 | 0.33 | 0.20 |
-| 1000, still | 0.61 | 1.01 | 1.01 | 1.01 |
-| 1000, moving | 0.65 | 0.98 | 1.09 | 1.06 |
-| 1000, changing | 0.89 | 0.98 | 1.25 | 1.10 |
-| 1000, outlined, still | 1.57 | 1.75 | 1.99 | 0.88 |
-| 1000, outlined, moving | 1.56 | 1.68 | 1.98 | 0.91 |
-| 1000, outlined, changing | 1.64 | 1.69 | 2.09 | 0.97 |
+| 200, still | 0.22 | 0.22 | 0.23 | 0.23 |
+| 200, moving | 0.18 | 0.23 | 0.23 | 0.26 |
+| 200, changing | 0.18 | 0.19 | 0.23 | 0.20 |
+| 200, outlined, still | 0.44 | 0.42 | 0.47 | 0.20 |
+| 200, outlined, moving | 0.40 | 0.40 | 0.46 | 0.19 |
+| 200, outlined, changing | 0.41 | 0.40 | 0.42 | 0.21 |
+| 1000, still | 0.82 | 0.96 | 1.26 | 1.32 |
+| 1000, moving | 0.85 | 1.02 | 1.26 | 1.33 |
+| 1000, changing | 0.96 | 1.16 | 1.47 | 1.11 |
+| 1000, outlined, still | 1.77 | 1.90 | 2.33 | 1.31 |
+| 1000, outlined, moving | 1.82 | 1.82 | 2.40 | 1.13 |
+| 1000, outlined, changing | 1.91 | 1.96 | 2.47 | 0.99 |
 
 **GPU, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200, still | 2.68 | 6.18 | 3.05 | 5.87 |
-| 200, moving | 2.65 | 6.70 | 2.94 | 5.83 |
-| 200, changing | 3.18 | 7.51 | 3.51 | 6.74 |
-| 200, outlined, still | 10.34 | 16.05 | 9.24 | 5.26 |
-| 200, outlined, moving | 10.71 | 16.71 | 9.19 | 5.86 |
-| 200, outlined, changing | 10.87 | 17.38 | 11.28 | 6.76 |
-| 1000, still | 10.58 | 28.72 | 10.96 | 24.21 |
-| 1000, moving | 10.48 | 28.34 | 10.90 | 24.55 |
-| 1000, changing | 14.38 | 34.19 | 14.64 | 30.35 |
-| 1000, outlined, still | 26.90 | 59.56 | 28.09 | 23.67 |
-| 1000, outlined, moving | 26.60 | 61.02 | 26.71 | 22.70 |
-| 1000, outlined, changing | 33.21 | 69.22 | 34.98 | 29.70 |
+| 200, still | 3.35 | 7.19 | 3.18 | 6.01 |
+| 200, moving | 2.99 | 7.40 | 3.01 | 6.26 |
+| 200, changing | 3.66 | 7.89 | 3.78 | 6.90 |
+| 200, outlined, still | 12.24 | 17.89 | 11.05 | 5.94 |
+| 200, outlined, moving | 11.51 | 18.43 | 10.75 | 5.83 |
+| 200, outlined, changing | 12.75 | 19.87 | 12.38 | 7.12 |
+| 1000, still | 12.40 | 28.38 | 12.33 | 27.24 |
+| 1000, moving | 11.88 | 31.56 | 12.19 | 26.92 |
+| 1000, changing | 14.72 | 36.61 | 16.14 | 33.14 |
+| 1000, outlined, still | 29.46 | 65.41 | 32.44 | 29.86 |
+| 1000, outlined, moving | 29.54 | 65.20 | 32.77 | 27.03 |
+| 1000, outlined, changing | 36.73 | 76.28 | 39.54 | 31.90 |
 
 **From making the nodes to their first frame drawn, ms**
 
 | Texts | Label | Label, Godot's MSDF | RichTextLabel | MSDF Text |
 |---|---|---|---|---|
-| 200 | 21.5 | 25.9 | 33.6 | 73.1 |
-| 200, outlined | 41.1 | 38.4 | 36.1 | 40.9 |
-| 1000 | 79.6 | 100.2 | 171.7 | 282.8 |
-| 1000, outlined | 127.8 | 151.3 | 145.2 | 247.0 |
+| 200 | 31.4 | 24.5 | 38.2 | 42.9 |
+| 200, outlined | 49.6 | 42.2 | 35.9 | 36.6 |
+| 1000 | 83.8 | 123.6 | 123.0 | 169.2 |
+| 1000, outlined | 137.1 | 145.9 | 154.0 | 197.1 |

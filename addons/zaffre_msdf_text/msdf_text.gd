@@ -5,10 +5,14 @@ extends Control
 ## Text drawn from a distance field, so it stays sharp at any size.
 ##
 ## Godot shapes and breaks the text (HarfBuzz and the Unicode bidirectional algorithm), so Arabic letters join, marks sit where
-## the font puts them, and right to left mixes with left to right. This node turns the result into one textured
-## rectangle per letter, the draw command Godot batches across nodes for its own labels. The colour, size, bold and italic of each
-## letter ride in the letter, and the outline and shadow of the node in instance uniforms, so texts in one [MsdfFont] and
-## one material share a draw call whatever their style.
+## the font puts them, and right to left mixes with left to right. The result is one textured rectangle per letter, the draw
+## command Godot batches across nodes for its own labels. The colour, size, bold and italic of each letter ride in the letter,
+## and the outline and shadow of the node in instance uniforms, so texts in one [MsdfFont] and one material share a draw call
+## whatever their style.
+##
+## Where the font itself has every letter, on the first page of its atlas, the text server hands the letters over a line at a
+## time, or a stretch of one look at a time where there are tags. Otherwise this node places each letter itself, which looks
+## the same and takes several times as long to lay out.
 ##
 ## Outlines, shadows and glows reach at most half of the distance range of the font. [method MsdfFont.reach] says how far that
 ## is at a given size.
@@ -25,6 +29,10 @@ const KIND_BITMAP := 4.0
 const ITALIC_SLANT := 0.22
 ## How much bold grows the letters, as a part of the size.
 const BOLD_GROWTH := 0.035
+## How far bold letters are drawn from their place when the text server draws them, which is how the shader knows them (see
+## msdf_text.gdshaderinc). It leaves them 1/512 of a pixel of precision, and a text must not go on for half of this both to
+## the right and down: any letter that far out is taken for a bold one.
+const BOLD_SHIFT := 16384.0
 const WORD_JOINER := "\u2060"
 ## Whole Hangul syllables and letters written on their own, as a class of a regular expression (see _is_hangul).
 const HANGUL := "[\\x{AC00}-\\x{D7A3}\\x{3131}-\\x{318E}]"
@@ -208,6 +216,11 @@ var _leans: Array[Transform2D] = [Transform2D.IDENTITY]
 var _bitmap_atlases: Array[RID] = []
 # Where each line starts on its baseline, when the text server draws the text a line at a time and there are no quads
 var _line_starts := PackedVector2Array()
+# With tags, the pieces of those lines that have one look each: the line, how the piece looks, and what of the line it is, from
+# x to y along it. Empty when every line is drawn whole in the look of plain text.
+var _piece_lines := PackedInt32Array()
+var _piece_looks: Array[Look] = []
+var _piece_spans := PackedVector2Array()
 # Kept from build to build, so a new text needs no new paragraph
 var _para: TextParagraph = null
 # The size the last build laid the text out in
@@ -309,7 +322,11 @@ func _draw() -> void:
 	# marked and one that is not cannot share a batch, and without the mark Godot reads the atlas as colours, which it
 	# converts in a viewport with HDR 2D, so that the distances come out wrong. A bitmap letter is a colour and has no mark.
 	var item := get_canvas_item()
-	if not _line_starts.is_empty():
+	if not _piece_looks.is_empty():
+		if shadow_color.a > 0.0:
+			_draw_pieces(item, true)
+		_draw_pieces(item, false)
+	elif not _line_starts.is_empty():
 		var ts := TextServerManager.get_primary_interface()
 		var shadow := _base_look.shadow
 		if shadow.a > 0.0:
@@ -318,9 +335,10 @@ func _draw() -> void:
 				ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line] + shadow_offset, -1.0, -1.0, shadow)
 		for line in _line_starts.size():
 			ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line], -1.0, -1.0, _base_look.face)
+	if _rects.is_empty():
 		return
 	# An italic letter is leaned by a transform, which Godot keeps with each rectangle without breaking the batch
-	var distance_range := float(font._drawn_range()) if font != null and not _rects.is_empty() else 0.0
+	var distance_range := float(font._drawn_range()) if font != null else 0.0
 	var lean := 0
 	var start := 0
 	for run in _run_ends.size():
@@ -349,6 +367,33 @@ func _draw() -> void:
 						texture)
 		start = _run_ends[run]
 	if lean != 0:
+		RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
+
+## Has the text server draw every piece in its look, or its shadow. All shadows go under all letters.
+func _draw_pieces(item: RID, shadows: bool) -> void:
+	var ts := TextServerManager.get_primary_interface()
+	var offset := shadow_offset if shadows else Vector2.ZERO
+	var placed := true
+	for i in _piece_looks.size():
+		var look := _piece_looks[i]
+		var tint := look.face
+		if shadows:
+			if look.shadow.a <= 0.0:
+				continue
+			tint = Color(look.shadow, -look.shadow.a)
+		var at := _line_starts[_piece_lines[i]] + offset
+		var shift := BOLD_SHIFT if look.bold else 0.0
+		if look.slant != 0.0 or look.bold:
+			# Leans about the baseline, and moves bold letters back from where they are drawn
+			RenderingServer.canvas_item_add_set_transform(item, Transform2D(Vector2(1.0, 0.0), Vector2(-look.slant, 1.0),
+					Vector2(look.slant * (at.y + shift) - shift, -shift)))
+			placed = false
+		elif not placed:
+			RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
+			placed = true
+		var span := _piece_spans[i]
+		ts.shaped_text_draw(_para.get_line_rid(_piece_lines[i]), item, at + Vector2(shift, shift), span.x, span.y, tint)
+	if not placed:
 		RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
 
 ## The size the text takes, after the last build.
@@ -454,6 +499,8 @@ func _build() -> void:
 	_dirty = false
 	_built_for = size
 	_line_starts.clear()
+	if not _piece_looks.is_empty():
+		_clear_pieces()
 	if not _rects.is_empty():
 		_rects.clear()
 		_regions.clear()
@@ -472,6 +519,7 @@ func _build() -> void:
 		_sync_instance_values()
 		_base_style = Tags.default_style(font_size, color)
 		_base_look = _look_of(_base_style)
+		_base_style["look"] = _base_look
 	if font == null:
 		return
 	var base_font := font.get_font()
@@ -508,10 +556,17 @@ func _build() -> void:
 			runs = [{"kind": Tags.KIND_TEXT, "text": text, "style": _base_style}]
 	else:
 		var sheet := style_sheet if style_sheet != null else MsdfStyleSheet.default_sheet
-		runs = Tags.parse(text, font_size, color, rich_text, sheet)
+		runs = Tags.parse(text, font_size, color, rich_text, sheet, _base_style)
 	if keep_words and not runs.is_empty():
 		_keep_hangul_words(runs)
 	var cap := _cap_height(base_font) if sprites != null and not runs.is_empty() else 0.0
+	# Where the text of each look starts and ends in the paragraph, counted in characters. A picture has no look, and counts
+	# as one character
+	var starts := PackedInt32Array()
+	var ends := PackedInt32Array()
+	var length := 0
+	var by_piece := not runs.is_empty()
+	var decorated := false
 	for run: Dictionary in runs:
 		var style: Dictionary = run["style"]
 		if run["kind"] == Tags.KIND_SPRITE:
@@ -527,10 +582,22 @@ func _build() -> void:
 			# middle of the picture comes [member MsdfSpriteSheet.middle] of a capital's height above the baseline.
 			para.add_object(key, sprite_size, INLINE_ALIGNMENT_BASELINE_TO | INLINE_ALIGNMENT_TO_BASELINE,
 					1, cap_here * sprites.middle + height * 0.5)
+			length += 1
 			continue
 		var at := looks.size()
-		looks.append(_base_look if is_same(style, _base_style) else _look_of(style))
-		para.add_string(run["text"], base_font, int(roundf(style["size"])), language, at)
+		# The style is remembered with its tag until the look of the node changes, and its look with it
+		var look: Look = style.get("look")
+		if look == null:
+			look = _look_of(style)
+			style["look"] = look
+		looks.append(look)
+		decorated = decorated or look.decorated
+		var words: String = run["text"]
+		para.add_string(words, base_font, int(roundf(style["size"])), language, at)
+		by_piece = by_piece and font._holds_on_first_page(words)
+		starts.append(length)
+		length += words.length()
+		ends.append(length)
 
 	# Where every line goes comes first, so the vertical alignment is known before a letter is placed
 	var line_count := para.get_line_count()
@@ -549,10 +616,24 @@ func _build() -> void:
 		y += ascent + para.get_line_descent(line) + line_spacing
 	_text_size = Vector2(widest, maxf(y - line_spacing, 0.0))
 	var shift := _vertical_shift()
-	if by_line:
+	if by_line or by_piece:
 		for line in line_count:
 			_line_starts.append(Vector2(origins[line], baselines[line]) + shift)
-		return
+		if by_line:
+			return
+		# Underlines and pictures, which are drawn over the letters
+		var extras := _take_bucket(RID(), Vector2.ONE) if decorated or not objects.is_empty() else null
+		var cut := _cut_into_pieces(starts, ends, looks, extras)
+		if extras != null:
+			if cut:
+				_place_sprites(objects, extras)
+				_order([], extras, base_font)
+			_give_back(extras)
+		if cut:
+			return
+		_clear_pieces()
+		_line_starts.clear()
+		_link_rects.clear()
 
 	var ts := TextServerManager.get_primary_interface()
 	var buckets: Array[Bucket] = []
@@ -655,6 +736,60 @@ func _build() -> void:
 	for used in buckets:
 		_give_back(used)
 
+## Cuts the lines into pieces of one look each, for the text server to draw. False when a letter belongs to two looks, as a
+## ligature or an accent can: it would be drawn in neither, so then the text is drawn letter by letter.
+func _cut_into_pieces(starts: PackedInt32Array, ends: PackedInt32Array, looks: Array[Look], loose: Bucket) -> bool:
+	var ts := TextServerManager.get_primary_interface()
+	var first := 0
+	for line in _line_starts.size():
+		var rid := _para.get_line_rid(line)
+		var reach := _para.get_line_range(line)
+		var start := _line_starts[line]
+		while first < ends.size() and ends[first] <= reach.x:
+			first += 1
+		for i in range(first, starts.size()):
+			if starts[i] >= reach.y:
+				break
+			var look := looks[i]
+			if look.bold and minf(start.x, start.y) < BOLD_SHIFT * -0.4:
+				return false
+			if starts[i] <= reach.x and ends[i] >= reach.y and not look.decorated:
+				_piece_lines.append(line)
+				_piece_looks.append(look)
+				_piece_spans.append(Vector2(-1.0, -1.0))
+				continue
+			var from := maxi(starts[i], reach.x)
+			# Where the letters of this look lie on the line, in as many stretches as the direction of writing splits them
+			var spans := ts.shaped_text_get_selection(rid, from, mini(ends[i], reach.y))
+			var edge := ts.shaped_text_get_grapheme_bounds(rid, from) if from > reach.x else Vector2.ZERO
+			for span: Vector2 in spans:
+				if span.y <= span.x:
+					continue
+				if (span.x > edge.x + 0.02 and span.x < edge.y - 0.02) or (span.y > edge.x + 0.02 and span.y < edge.y - 0.02):
+					return false
+				# The text server draws the letters that lie between the two. The slack is for rounding
+				_piece_lines.append(line)
+				_piece_looks.append(look)
+				_piece_spans.append(Vector2(span.x - 0.05, span.y + 0.05))
+				if look.decorated:
+					_decorate(loose, look, start.x + span.x, start.y, span.y - span.x)
+	return true
+
+func _clear_pieces() -> void:
+	_piece_lines.clear()
+	_piece_looks.clear()
+	_piece_spans.clear()
+
+## Places the pictures in every line.
+func _place_sprites(objects: Dictionary, loose: Bucket) -> void:
+	var ts := TextServerManager.get_primary_interface()
+	for line in _line_starts.size():
+		for key: Variant in _para.get_line_objects(line):
+			if objects.has(key):
+				# The object's rect in the line: x from the start of the line, y from its baseline
+				_place_sprite(loose, ts.shaped_text_get_object_rect(_para.get_line_rid(line), key), objects[key],
+						_line_starts[line])
+
 ## What the text server says of one letter at one size. A baked letter stays where it is in its atlas, so this is asked once
 ## and kept on the MsdfFont.
 class Glyph:
@@ -729,6 +864,7 @@ class Look:
 	var shadow: Color
 	## What a distance field letter of this run is, as it rides in the atlas coordinate (see _code).
 	var code: float
+	var bold: bool
 	var slant: float
 	var size: float
 	var underline: bool
@@ -780,8 +916,8 @@ func _look_of(style: Dictionary) -> Look:
 	face.a *= style.get("alpha", 1.0)
 	look.face = face
 	look.shadow = Color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a * face.a)
-	var bold := 1.0 if style.get("bold", false) else 0.0
-	look.code = _code(KIND_GLYPH, bold)
+	look.bold = style.get("bold", false)
+	look.code = _code(KIND_GLYPH, 1.0 if look.bold else 0.0)
 	look.slant = ITALIC_SLANT if style.get("italic", false) else 0.0
 	look.size = style.get("size", font_size)
 	look.underline = style.get("underline", false)
@@ -790,8 +926,8 @@ func _look_of(style: Dictionary) -> Look:
 	look.decorated = look.underline or look.strike or not look.link.is_empty()
 	return look
 
-## Underline, strikethrough and the rectangle a link takes, under one letter. These sample no atlas, and their regions are in
-## 0..1 until _order gives them one.
+## Underline, strikethrough and the rectangle a link takes, under one letter or a row of them. These sample no atlas, and
+## their regions are in 0..1 until _order gives them one.
 func _decorate(loose: Bucket, look: Look, pen: float, baseline: float, advance: float) -> void:
 	var thickness := maxf(look.size * 0.06, 1.0)
 	var solid := Rect2(2.0 * _code(KIND_SOLID, 0.0), 0.0, 1.0, 1.0)
