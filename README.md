@@ -15,7 +15,7 @@ Two small addons for Godot 4 UI. Use either one alone, or both together.
 
 Godot's own `Label` and `RichTextLabel` have an input field, auto-sizing, tables, text effects of their own and more tags. Use them where you need those; this is for text that is scaled, animated, outlined, glowing or cut by a soft mask.
 
-Neither addon has been run on a phone, nor on the Forward+ or Mobile renderers. [Test environment](#test-environment) lists what has been tested and what has not.
+Both addons pass their tests on all three renderers, but only on a software GPU, and neither has been run on a phone. [Test environment](#test-environment) lists what has been tested and what has not.
 
 [한국어](README.ko.md)
 
@@ -212,9 +212,10 @@ Aurora has green, blue and violet bands that drift slowly. Hologram looks like a
 
 ## Test environment
 
-- Godot 4.8-stable on Linux with the **Compatibility** renderer (OpenGL 3.3), on Mesa llvmpipe under Xvfb, at 1280 x 720.
-- 60 checks in `tests/run_tests.gd` pass there. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass, text crispness at 1x and 6x, outlines, shadows, rich text, bidirectional text, wrapping, inline pictures, links, style sheets, one mesh per atlas, and text cut by a mask.
-- The **Forward+** and **Mobile** renderers have not been run, because this machine has no Vulkan driver. Nothing in either addon is Compatibility-only, but that is untested.
+- Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
+- 60 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass, text crispness at 1x and 6x, outlines, shadows, rich text, bidirectional text, wrapping, inline pictures, links, style sheets, one mesh per atlas, and text cut by a mask.
+- The six demo pages come out the same on the three. Away from the animated light effects, no pixel differs by more than 13 of 255 on any channel, and none by more than 24. The light effects follow the clock, so two runs on one renderer already differ by more than that.
+- The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.
 - Accuracy and speed have not been measured against Godot's own `Label`, beyond the test that says MSDF Text is still sharp at eight times its size where `Label` is not.
 
@@ -227,9 +228,10 @@ godot --path . --headless --import
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn
 godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn -- --shots
 godot --path . --resolution 1280x720 --quit-after 400 res://demo/shots.tscn -- -o docs
+godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 900 res://tests/run_tests.tscn
 ```
 
-The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. The demo builds every page in code and draws its own art, so the repository carries no binary pictures.
+The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. The demo builds every page in code and draws its own art, so the repository carries no binary pictures.
 
 ## License
 
