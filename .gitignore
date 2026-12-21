@@ -1,0 +1,14 @@
+# Godot's import cache and generated files
+.godot/
+*.translation
+
+# Exported builds
+build/
+export_presets.cfg
+
+# Pictures the test suite writes with --shots (they go to user://)
+test-shots/
+
+# Editor and OS leftovers
+.DS_Store
+*.swp

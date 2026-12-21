@@ -1,0 +1,51 @@
+# Puts the text shader together and keeps one material per look, so that texts that are drawn the same way share a material
+# and still batch. The soft mask is included only when that addon is in the project.
+extends RefCounted
+
+const BODY := "res://addons/zaffre_msdf_text/shaders/msdf_text.gdshaderinc"
+const MASK_INCLUDE := "res://addons/zaffre_soft_mask/shaders/soft_mask.gdshaderinc"
+
+static var _shaders: Dictionary = {}
+static var _materials: Dictionary = {}
+
+## True when the soft mask addon is in the project, so text can be cut by a [SoftMask].
+static func soft_mask_available() -> bool:
+	return ResourceLoader.exists(MASK_INCLUDE)
+
+static func shader() -> Shader:
+	var masked := soft_mask_available()
+	var key := "masked" if masked else "plain"
+	var found: Variant = _shaders.get(key)
+	if found is Shader:
+		return found
+	var code := "shader_type canvas_item;\n"
+	if masked:
+		code += "#include \"%s\"\n#define MSDF_SOFT_MASK\n" % MASK_INCLUDE
+	code += "#include \"%s\"\n" % BODY
+	var made := Shader.new()
+	made.code = code
+	_shaders[key] = made
+	return made
+
+## A material for this look. Two texts that are drawn the same way get the same one, so they batch.
+static func get_material(sprites: Texture2D, effect: int, glow_width: float, glow_strength: float) -> ShaderMaterial:
+	var key := "%d|%d|%.3f|%.3f" % [sprites.get_instance_id() if sprites != null else 0, effect, glow_width, glow_strength]
+	var found: Variant = _materials.get(key)
+	if found is ShaderMaterial and is_instance_valid(found):
+		return found
+	var material := ShaderMaterial.new()
+	material.shader = shader()
+	material.set_meta("zf_msdf_text", true)
+	material.set_shader_parameter("msdf_sprites", sprites)
+	material.set_shader_parameter("msdf_effect", effect)
+	material.set_shader_parameter("msdf_glow_width", glow_width)
+	material.set_shader_parameter("msdf_glow_strength", glow_strength)
+	_materials[key] = material
+	return material
+
+## Drops materials nothing uses any more.
+static func sweep() -> void:
+	for key in _materials.keys():
+		var material: Variant = _materials[key]
+		if material is ShaderMaterial and material.get_reference_count() <= 1:
+			_materials.erase(key)

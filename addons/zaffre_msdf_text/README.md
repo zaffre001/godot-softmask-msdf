@@ -1,0 +1,89 @@
+# MSDF Text
+
+Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links — in one draw call per atlas.
+
+Godot 4.8 or newer. Copy this folder into your project's `addons`, then turn **MSDF Text** on in **Project > Project Settings > Plugins**.
+
+It builds on Godot's own MSDF atlas and `TextServer`, so there is no font to bake and the shaping, bidirectional ordering and line breaking are Godot's.
+
+Install [`zaffre_soft_mask`](../zaffre_soft_mask) beside it and the text is cut by soft masks too. The shader looks for it at run time; nothing has to be set up.
+
+## Nodes and resources
+
+| | Is |
+|---|---|
+| `MsdfText` | The text node |
+| `MsdfLinks` | A child of a text node that reports clicks on `<link=id>` |
+| `MsdfFont` | A ttf or otf set up as a distance field |
+| `MsdfSpriteSheet` | Pictures that `<sprite=...>` can put in a line |
+| `MsdfStyle`, `MsdfStyleSheet` | Named sets of tags that `<style=...>` stands for |
+
+## MsdfText
+
+| Property | Default | Does |
+|---|---|---|
+| `text` | `""` | The text. Tags are read when `rich_text` is on |
+| `font` | `null` | An `MsdfFont` |
+| `font_size` | `32.0` | In pixels |
+| `color` | white | Colour of the face |
+| `horizontal_alignment`, `vertical_alignment` | left, top | Inside the node's rectangle |
+| `autowrap` | `true` | Break lines at the width of this node |
+| `break_anywhere` | `false` | Also break between characters |
+| `line_spacing` | `0.0` | Added to the line height |
+| `writing_direction` | `AUTO` | `AUTO`, `LTR` or `RTL` |
+| `language` | `""` | `"ar"`, `"ja"`, ... where a script changes by language |
+| `outline_width` | `0.0` | In pixels, at most half the font's distance range |
+| `outline_color` | black | |
+| `shadow_color` | clear | A shadow is drawn when its alpha is above 0 |
+| `shadow_offset` | `(0, 4)` | |
+| `shadow_spread` | `0.0` | How far the shadow is spread beyond the letters |
+| `shadow_blur` | `2.0` | |
+| `rich_text` | `true` | Turn it off for text that players type |
+| `sprites` | `null` | An `MsdfSpriteSheet` |
+| `style_sheet` | `null` | Left empty, `MsdfStyleSheet.default_sheet` is used |
+| `effect` | `NONE` | `NONE`, `AURORA` or `HOLOGRAM` |
+| `glow_width` | `0.0` | How far the light reaches outside the letters. 0 fills only the inside |
+| `glow_strength` | `0.8` | |
+
+```gdscript
+get_text_size()              # the size the text took, after the last build
+get_link_rects(id)           # where a link is, as rectangles
+link_at(point)               # the id of the link under a point, or ""
+MsdfText.refresh_all()       # build every text again, after changing a shared sheet
+MsdfText.effect_time         # set it every frame to keep the light moving while the tree is paused
+```
+
+## Tags
+
+| Tag | Does |
+|---|---|
+| `<b>` `<i>` `<u>` `<s>` | Bold, italic, underline, strikethrough |
+| `<color=#3ddbb4>` `<#3ddbb4>` `<color=red>` | Colour of the face |
+| `<alpha=#80>` | Opacity, until the next one or `</alpha>` |
+| `<size=48>` `<size=+8>` `<size=150%>` | Font size in pixels, a change, or a part of the node's size |
+| `<br>` | Line break |
+| `<noparse>` | Shows tags as plain text |
+| `<sprite=coin>` `<sprite=3>` `<sprite name="coin" tint=1>` | A picture from the sprite sheet |
+| `<link=id>` | A part that can be clicked |
+| `<style=Damage>` | The tags of a style in the style sheet |
+
+Anything else in angle brackets is shown as it is.
+
+## MsdfFont
+
+| Property | Default | Does |
+|---|---|---|
+| `source` | `null` | The ttf or otf. Nothing about it is changed; the settings go on a copy |
+| `msdf_size` | `64` | Size the distance field is baked at |
+| `pixel_range` | `16` | Width of the distance field in texels. Outlines, shadows and glows reach half of it |
+| `fallbacks` | `[]` | Fonts to take characters from that `source` lacks, set up the same way |
+
+`reach(font_size)` says how far an outline or glow can go at a given size, in pixels; `distance_range(font_size)` gives the whole range. Godot's own default range is 2 texels, which is enough for plain text and far too small for an outline, so this starts at 16.
+
+## Limits
+
+- No input field, no auto-sizing, no ellipsis or page overflow, and no `<table>`, `<font>` or `<sup>`.
+- No vertical text and no colour emoji. A bitmap font draws, but without a distance field, so it takes no outline or glow.
+- Bold and italic grow and lean the one font rather than loading a bold or italic file.
+
+[Full documentation and pictures](https://github.com/zaffre001/godot-softmask-msdf) · MIT

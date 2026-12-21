@@ -1,0 +1,537 @@
+# Every test in this project. Run the scene (F5 with tests/run_tests.tscn open, or from the command line):
+#
+#   godot --path . --quit-after 600 res://tests/run_tests.tscn
+#
+# Each test builds a little scene, waits for it to be drawn, and reads the pixels back, so the shaders are really run.
+# It prints one line per test and ends with the count. The process exits with 1 when anything failed.
+extends Node2D
+
+const SHOT_DIR := "user://test-shots"
+
+var _failures: Array[String] = []
+var _checks := 0
+var _stage: Node2D
+var _shots := false
+
+func _ready() -> void:
+	_shots = OS.get_cmdline_user_args().has("--shots")
+	if _shots:
+		DirAccess.make_dir_recursive_absolute(SHOT_DIR)
+	RenderingServer.set_default_clear_color(Color(0.04, 0.04, 0.06, 1.0))
+	_stage = Node2D.new()
+	add_child(_stage)
+	await _run_all()
+	print("")
+	if _failures.is_empty():
+		print("ALL PASSED  (%d checks)" % _checks)
+		get_tree().quit(0)
+	else:
+		print("FAILED %d of %d checks" % [_failures.size(), _checks])
+		for line in _failures:
+			print("  - ", line)
+		get_tree().quit(1)
+
+func _run_all() -> void:
+	await _test_tag_parsing()
+	await _test_mask_shapes()
+	await _test_mask_nesting()
+	await _test_mask_edge_blur()
+	await _test_mask_picture()
+	await _test_mask_hit_test()
+	await _test_mask_leaves_outsiders_alone()
+	await _test_mask_releases_materials()
+	await _test_liquid_glass()
+	await _test_text_is_crisp()
+	await _test_text_scales_without_blurring()
+	await _test_text_outline_and_shadow()
+	await _test_rich_text()
+	await _test_bidi_and_wrapping()
+	await _test_sprites_and_links()
+	await _test_style_sheet()
+	await _test_one_draw_call_per_atlas()
+	await _test_text_is_masked()
+
+# --- the harness ---------------------------------------------------------------------------------------------------------
+
+func _check(name: String, ok: bool, detail: String = "") -> void:
+	_checks += 1
+	if ok:
+		print("PASS  ", name)
+	else:
+		print("FAIL  ", name, "  ", detail)
+		_failures.append("%s  %s" % [name, detail])
+
+func _clear() -> void:
+	for child in _stage.get_children():
+		_stage.remove_child(child)
+		child.queue_free()
+
+## Waits until what was just built has really been drawn, then hands back the picture on the screen.
+func _render(shot_name: String = "") -> Image:
+	for _i in 4:
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	if _shots and not shot_name.is_empty():
+		img.save_png("%s/%s.png" % [SHOT_DIR, shot_name])
+	return img
+
+func _lit(img: Image, x: int, y: int) -> bool:
+	var c := img.get_pixel(x, y)
+	return c.r + c.g + c.b > 0.25
+
+func _ink(img: Image, box: Rect2i) -> int:
+	var count := 0
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
+			if _lit(img, x, y):
+				count += 1
+	return count
+
+func _font(path: String, pixel_range: int = 16) -> MsdfFont:
+	var f := MsdfFont.new()
+	f.source = load(path)
+	f.msdf_size = 64
+	f.pixel_range = pixel_range
+	return f
+
+func _text(body: String, at: Vector2, px: float, box: Vector2 = Vector2(600, 120)) -> MsdfText:
+	var node := MsdfText.new()
+	node.font = _font("res://demo/fonts/Inter-Regular.otf")
+	node.text = body
+	node.font_size = px
+	node.position = at
+	node.size = box
+	node.autowrap = false
+	_stage.add_child(node)
+	return node
+
+# --- the tests -----------------------------------------------------------------------------------------------------------
+
+func _test_tag_parsing() -> void:
+	var tags := preload("res://addons/zaffre_msdf_text/msdf_tags.gd")
+	var runs: Array = tags.parse("a<b>b</b><color=#ff0000>c</color>", 20.0, Color.WHITE, true, null)
+	_check("tags: a text splits at its tags", runs.size() == 3, "got %d runs" % runs.size())
+	if runs.size() == 3:
+		_check("tags: <b> only reaches as far as </b>",
+				runs[0]["style"]["bold"] == false and runs[1]["style"]["bold"] == true and runs[2]["style"]["bold"] == false)
+		_check("tags: <color> is read", runs[2]["style"]["color"].is_equal_approx(Color.RED),
+				str(runs[2]["style"]["color"]))
+	var sizes: Array = tags.parse("<size=+10>a</size><size=150%>b</size>", 20.0, Color.WHITE, true, null)
+	_check("tags: <size=+n> and <size=n%>",
+			sizes.size() == 2 and is_equal_approx(sizes[0]["style"]["size"], 30.0) and is_equal_approx(sizes[1]["style"]["size"], 30.0),
+			str(sizes))
+	var kept: Array = tags.parse("1 < 2 and <notatag> stays", 20.0, Color.WHITE, true, null)
+	var joined := ""
+	for run: Dictionary in kept:
+		joined += run["text"]
+	_check("tags: anything that is not a tag is left as it is", joined == "1 < 2 and <notatag> stays", joined)
+	var raw: Array = tags.parse("<b>x</b>", 20.0, Color.WHITE, false, null)
+	_check("tags: rich text off shows the tags", raw.size() == 1 and raw[0]["text"] == "<b>x</b>")
+	var noparse: Array = tags.parse("<noparse><b>x</b></noparse>", 20.0, Color.WHITE, true, null)
+	var shown := ""
+	for run: Dictionary in noparse:
+		shown += run["text"]
+	_check("tags: <noparse> shows the tags", shown == "<b>x</b>", shown)
+
+func _test_mask_shapes() -> void:
+	_clear()
+	var cases := [
+		{"shape": SoftMask.MaskShape.RECTANGLE, "radius": 40.0, "invert": false, "at": Vector2(20, 20)},
+		{"shape": SoftMask.MaskShape.ELLIPSE, "radius": 0.0, "invert": false, "at": Vector2(220, 20)},
+		{"shape": SoftMask.MaskShape.ELLIPSE, "radius": 0.0, "invert": true, "at": Vector2(420, 20)},
+	]
+	for case: Dictionary in cases:
+		var mask := SoftMask.new()
+		mask.position = case["at"]
+		mask.size = Vector2(160, 120)
+		mask.shape = case["shape"]
+		mask.radius = case["radius"]
+		mask.invert = case["invert"]
+		_stage.add_child(mask)
+		var fill := ColorRect.new()
+		fill.color = Color.WHITE
+		fill.size = Vector2(160, 120)
+		mask.add_child(fill)
+	var img := await _render("mask_shapes")
+	_check("mask: a rounded rectangle keeps its middle", _lit(img, 100, 80))
+	_check("mask: a rounded rectangle cuts its corner", not _lit(img, 24, 24))
+	_check("mask: an ellipse keeps its middle", _lit(img, 300, 80))
+	_check("mask: an ellipse cuts its corner", not _lit(img, 226, 26))
+	_check("mask: invert empties the middle", not _lit(img, 500, 80))
+	_check("mask: invert keeps the corner", _lit(img, 424, 24))
+
+func _test_mask_nesting() -> void:
+	_clear()
+	var outer := SoftMask.new()
+	outer.position = Vector2(20, 20)
+	outer.size = Vector2(200, 160)
+	outer.radius = 0.0
+	_stage.add_child(outer)
+	var inner := SoftMask.new()
+	inner.position = Vector2(100, 0)
+	inner.size = Vector2(200, 160)
+	inner.radius = 0.0
+	outer.add_child(inner)
+	var fill := ColorRect.new()
+	fill.color = Color.WHITE
+	fill.size = Vector2(400, 400)
+	fill.position = Vector2(-200, -200)
+	inner.add_child(fill)
+	var img := await _render("mask_nesting")
+	_check("mask: nested masks keep where both cover", _lit(img, 160, 100))
+	_check("mask: nested masks cut what only the outer one covers", not _lit(img, 60, 100))
+	_check("mask: nested masks cut what only the inner one covers", not _lit(img, 260, 100))
+
+func _test_mask_edge_blur() -> void:
+	_clear()
+	var mask := SoftMask.new()
+	mask.position = Vector2(20, 20)
+	mask.size = Vector2(300, 120)
+	mask.radius = 0.0
+	mask.edge_blur = 60.0
+	_stage.add_child(mask)
+	var fill := ColorRect.new()
+	fill.color = Color.WHITE
+	fill.size = Vector2(300, 120)
+	mask.add_child(fill)
+	var img := await _render("mask_edge_blur")
+	var ramp := [img.get_pixel(24, 80).r, img.get_pixel(45, 80).r, img.get_pixel(70, 80).r, img.get_pixel(170, 80).r]
+	_check("mask: the edge blur rises from the border inwards",
+			ramp[0] < ramp[1] and ramp[1] < ramp[2] and ramp[2] <= ramp[3], str(ramp))
+	_check("mask: the middle is left whole", is_equal_approx(ramp[3], 1.0), str(ramp[3]))
+
+## A picture mask, sharp and blurred. The blurred one is baked in a SubViewport, so this also covers the bake.
+func _test_mask_picture() -> void:
+	var picture := _square_picture()
+	for blurred in [false, true]:
+		_clear()
+		var mask := SoftMask.new()
+		mask.position = Vector2(20, 20)
+		mask.size = Vector2(200, 200)
+		mask.shape = SoftMask.MaskShape.NONE
+		mask.texture = picture
+		mask.channel = SoftMask.MaskChannel.ALPHA
+		if blurred:
+			mask.texture_blur = 22.0
+		_stage.add_child(mask)
+		var fill := ColorRect.new()
+		fill.color = Color.WHITE
+		fill.size = Vector2(200, 200)
+		mask.add_child(fill)
+		# The bake runs over two frames, so the first render only starts it
+		await _render()
+		var img := await _render("mask_picture_blurred" if blurred else "mask_picture")
+		var tag := "blurred" if blurred else "sharp"
+		var middle := img.get_pixel(120, 120).r
+		var outside := img.get_pixel(35, 35).r
+		_check("mask: a %s picture leaves the middle" % tag, middle > 0.85, str(middle))
+		_check("mask: a %s picture cuts outside the picture" % tag, outside < 0.1, str(outside))
+		var edge := img.get_pixel(64, 120).r
+		if blurred:
+			_check("mask: the blur spreads past the border of the picture", edge > 0.08 and edge < 0.9, str(edge))
+		else:
+			_check("mask: a sharp picture keeps its border", edge < 0.1, str(edge))
+
+## A picture whose alpha is 1 over the middle quarter and 0 around it.
+func _square_picture() -> ImageTexture:
+	var image := Image.create(128, 128, false, Image.FORMAT_RGBA8)
+	image.fill(Color(1.0, 1.0, 1.0, 0.0))
+	for y in range(32, 96):
+		for x in range(32, 96):
+			image.set_pixel(x, y, Color.WHITE)
+	return ImageTexture.create_from_image(image)
+
+func _test_mask_hit_test() -> void:
+	_clear()
+	var mask := SoftMask.new()
+	mask.size = Vector2(200, 200)
+	mask.shape = SoftMask.MaskShape.ELLIPSE
+	_stage.add_child(mask)
+	await get_tree().process_frame
+	_check("mask: a point in the middle is left", mask.is_point_visible_local(Vector2(100, 100)))
+	_check("mask: a point in the corner is cut", not mask.is_point_visible_local(Vector2(8, 8)))
+	mask.invert = true
+	_check("mask: inverted, the middle is cut", not mask.is_point_visible_local(Vector2(100, 100)))
+	_check("mask: inverted, the corner is left", mask.is_point_visible_local(Vector2(8, 8)))
+
+func _test_mask_leaves_outsiders_alone() -> void:
+	_clear()
+	var own := ShaderMaterial.new()
+	own.shader = Shader.new()
+	own.shader.code = "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(1.0, 0.0, 0.0, 1.0); }\n"
+	var mask := SoftMask.new()
+	mask.position = Vector2(20, 20)
+	mask.size = Vector2(160, 120)
+	_stage.add_child(mask)
+	var theirs := ColorRect.new()
+	theirs.size = Vector2(160, 120)
+	theirs.material = own
+	mask.add_child(theirs)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("mask: a shader of the user's own is not replaced", theirs.material == own)
+
+func _test_mask_releases_materials() -> void:
+	_clear()
+	var mask := SoftMask.new()
+	mask.size = Vector2(100, 100)
+	_stage.add_child(mask)
+	var fill := ColorRect.new()
+	fill.size = Vector2(100, 100)
+	mask.add_child(fill)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var had := fill.material != null
+	mask.remove_child(fill)
+	_stage.add_child(fill)
+	_stage.remove_child(mask)
+	mask.queue_free()
+	await get_tree().process_frame
+	_check("mask: it takes its material with it when it goes", had and fill.material == null,
+			"had=%s now=%s" % [had, fill.material])
+
+func _test_liquid_glass() -> void:
+	_clear()
+	for i in 30:
+		var bar := ColorRect.new()
+		bar.color = Color.from_hsv(float(i) / 30.0, 0.7, 0.9)
+		bar.position = Vector2(i * 24, 0)
+		bar.size = Vector2(12, 300)
+		_stage.add_child(bar)
+	var glass := LiquidGlass.new()
+	glass.position = Vector2(80, 40)
+	glass.size = Vector2(280, 180)
+	glass.radius = 40.0
+	glass.bevel = 40.0
+	glass.refraction = 60.0
+	_stage.add_child(glass)
+	var sharp := LiquidGlass.new()
+	sharp.position = Vector2(420, 40)
+	sharp.size = Vector2(200, 180)
+	sharp.radius = 30.0
+	sharp.bevel = 30.0
+	sharp.refraction = 0.0
+	sharp.rim = 0.0
+	sharp.blur = 3.0
+	_stage.add_child(sharp)
+	var img := await _render("liquid_glass")
+	# The cut corner shows whatever is behind it, so it must match the same bar further down, outside the panel
+	var corner := img.get_pixel(86, 44)
+	var same_bar_below := img.get_pixel(86, 280)
+	_check("glass: the corner is cut away", corner.is_equal_approx(same_bar_below),
+			"corner=%s behind=%s" % [str(corner), str(same_bar_below)])
+	# With nothing to bend and nothing to tint, the glass shows what is behind it as it is
+	var behind := img.get_pixel(484, 280)
+	var through := img.get_pixel(484, 130)
+	_check("glass: it reads what is behind it", behind.r + behind.g + behind.b > 0.2 and through.r + through.g + through.b > 0.2,
+			"behind=%s through=%s" % [str(behind), str(through)])
+	var left := img.get_pixel(484, 130)
+	var right := img.get_pixel(492, 130)
+	var blurred: float = absf(left.r - right.r) + absf(left.g - right.g) + absf(left.b - right.b)
+	var a := img.get_pixel(484, 280)
+	var b := img.get_pixel(492, 280)
+	var plain: float = absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b)
+	_check("glass: the blur smooths what shows through", blurred < plain, "blurred=%.3f plain=%.3f" % [blurred, plain])
+	_check("glass: the bend moves what is behind it",
+			not img.get_pixel(90, 130).is_equal_approx(img.get_pixel(90, 280)))
+
+func _test_text_is_crisp() -> void:
+	_clear()
+	_text("OHO", Vector2(40, 40), 200.0, Vector2(900, 300))
+	var img := await _render("text_crisp")
+	# across a stroke the pixels must go from nothing to white within about a pixel
+	var full := 0
+	var part := 0
+	for x in range(40, 400):
+		var v := img.get_pixel(x, 150).r
+		if v > 0.97:
+			full += 1
+		elif v > 0.15:
+			part += 1
+	_check("text: a stroke is drawn solid", full > 20, "full=%d" % full)
+	# Four strokes are crossed, so at most two part-lit pixels an edge
+	_check("text: the edge is about one pixel wide", part <= 16, "part=%d full=%d" % [part, full])
+
+func _test_text_scales_without_blurring() -> void:
+	_clear()
+	var small := _text("O", Vector2(40, 40), 40.0, Vector2(200, 100))
+	var big := _text("O", Vector2(300, 40), 40.0, Vector2(600, 400))
+	big.scale = Vector2(6.0, 6.0)
+	var img := await _render("text_scaled")
+	var full := 0
+	var part := 0
+	for y in range(40, 300):
+		var v := img.get_pixel(360, y).r
+		if v > 0.97:
+			full += 1
+		elif v > 0.15:
+			part += 1
+	_check("text: six times bigger is still solid inside", full > 10, "full=%d" % full)
+	_check("text: six times bigger still has a thin edge", part <= 8, "part=%d" % part)
+	_check("text: the small one is drawn too", _ink(img, Rect2i(40, 40, 120, 80)) > 20)
+	small.queue_free()
+
+func _test_text_outline_and_shadow() -> void:
+	_clear()
+	var outlined := _text("H", Vector2(40, 40), 160.0, Vector2(300, 240))
+	outlined.outline_width = 10.0
+	outlined.outline_color = Color(1, 0, 0)
+	var shadowed := _text("H", Vector2(400, 40), 160.0, Vector2(300, 240))
+	shadowed.shadow_color = Color(0, 0.6, 1, 1)
+	shadowed.shadow_offset = Vector2(20, 20)
+	shadowed.shadow_blur = 2.0
+	var img := await _render("text_outline_shadow")
+	var red := 0
+	var white := 0
+	for y in range(40, 220):
+		for x in range(40, 300):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.6 and c.g < 0.3 and c.b < 0.3:
+				red += 1
+			elif c.r > 0.8 and c.g > 0.8 and c.b > 0.8:
+				white += 1
+	_check("text: the outline is drawn in its own colour", red > 100, "red=%d" % red)
+	_check("text: the face is drawn over the outline", white > 100, "white=%d" % white)
+	var blue := 0
+	for y in range(40, 240):
+		for x in range(400, 700):
+			var c := img.get_pixel(x, y)
+			if c.b > 0.5 and c.r < 0.3:
+				blue += 1
+	_check("text: the shadow is drawn beside the letter", blue > 100, "blue=%d" % blue)
+
+func _test_rich_text() -> void:
+	_clear()
+	var plain := _text("nnn", Vector2(40, 40), 90.0, Vector2(400, 150))
+	var bold := _text("nnn", Vector2(40, 180), 90.0, Vector2(400, 150))
+	bold.text = "<b>nnn</b>"
+	var coloured := _text("<color=#22ff88>nnn</color>", Vector2(440, 40), 90.0, Vector2(400, 150))
+	var italic := _text("<i>nnn</i>", Vector2(440, 180), 90.0, Vector2(400, 150))
+	var img := await _render("rich_text")
+	var plain_ink := _ink(img, Rect2i(40, 40, 400, 140))
+	var bold_ink := _ink(img, Rect2i(40, 180, 400, 140))
+	_check("rich text: <b> grows the letters", bold_ink > plain_ink, "plain=%d bold=%d" % [plain_ink, bold_ink])
+	var green := 0
+	for y in range(40, 180):
+		for x in range(440, 840):
+			var c := img.get_pixel(x, y)
+			if c.g > 0.6 and c.r < 0.4:
+				green += 1
+	_check("rich text: <color> is used", green > 100, "green=%d" % green)
+	_check("rich text: <i> leans the letters", _ink(img, Rect2i(440, 180, 400, 140)) > 50)
+	plain.queue_free()
+	italic.queue_free()
+	coloured.queue_free()
+
+func _test_bidi_and_wrapping() -> void:
+	_clear()
+	var arabic := MsdfText.new()
+	arabic.font = _font("res://demo/fonts/NotoSansArabic-Regular.ttf")
+	arabic.text = "العربية 123"
+	arabic.font_size = 48.0
+	arabic.autowrap = false
+	arabic.position = Vector2(40, 40)
+	arabic.size = Vector2(600, 100)
+	_stage.add_child(arabic)
+	var wrapped := _text("one two three four five six seven eight nine ten", Vector2(40, 160), 28.0, Vector2(260, 200))
+	wrapped.autowrap = true
+	var one_line := _text("one two three four five six seven eight nine ten", Vector2(400, 160), 28.0, Vector2(900, 200))
+	var img := await _render("bidi_wrapping")
+	_check("text: Arabic is shaped and drawn", _ink(img, Rect2i(40, 40, 600, 100)) > 200)
+	_check("text: a long line wraps inside its box",
+			wrapped.get_text_size().y > one_line.get_text_size().y,
+			"wrapped=%s one line=%s" % [str(wrapped.get_text_size()), str(one_line.get_text_size())])
+	_check("text: a wrapped line stays inside its width", wrapped.get_text_size().x <= 262.0,
+			str(wrapped.get_text_size()))
+
+func _test_sprites_and_links() -> void:
+	_clear()
+	var img_data := Image.create(32, 16, false, Image.FORMAT_RGBA8)
+	for x in 32:
+		for y in 16:
+			img_data.set_pixel(x, y, Color(1, 0.8, 0.1) if x < 16 else Color(0.2, 0.9, 1.0))
+	var sheet := MsdfSpriteSheet.new()
+	sheet.texture = ImageTexture.create_from_image(img_data)
+	sheet.regions = {"coin": Rect2(0, 0, 16, 16), "gem": Rect2(16, 0, 16, 16)}
+	var node := _text("Costs <sprite=coin> 400", Vector2(40, 40), 48.0, Vector2(700, 100))
+	node.sprites = sheet
+	var tinted := _text("<color=#ff3366>Tinted <sprite name=\"gem\" tint=1></color>", Vector2(40, 140), 48.0, Vector2(700, 100))
+	tinted.sprites = sheet
+	var linked := _text("See <link=burn>Burn</link> now", Vector2(40, 240), 40.0, Vector2(700, 100))
+	var img := await _render("sprites_links")
+	var gold := 0
+	for y in range(40, 110):
+		for x in range(40, 700):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.85 and c.g > 0.6 and c.g < 0.95 and c.b < 0.3:
+				gold += 1
+	_check("sprites: a picture keeps its own colours", gold > 50, "gold=%d" % gold)
+	var pink := 0
+	for y in range(140, 215):
+		for x in range(40, 700):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.8 and c.g < 0.45 and c.b > 0.25 and c.b < 0.6:
+				pink += 1
+	_check("sprites: tint=1 takes the colour of the text", pink > 50, "pink=%d" % pink)
+	var rects: Array = linked.get_link_rects("burn")
+	_check("links: a link has a place on the node", not rects.is_empty())
+	if not rects.is_empty():
+		_check("links: the link answers inside it", linked.link_at((rects[0] as Rect2).get_center()) == "burn")
+		_check("links: and nowhere else", linked.link_at(Vector2(2, 2)) == "")
+
+func _test_style_sheet() -> void:
+	_clear()
+	var style := MsdfStyle.new()
+	style.name = &"Damage"
+	style.opening = "<color=#ff2244><size=+20>"
+	var sheet := MsdfStyleSheet.new()
+	sheet.styles = [style]
+	var node := _text("Deals <style=Damage>120</style> damage", Vector2(40, 40), 40.0, Vector2(800, 120))
+	node.style_sheet = sheet
+	var same := _text("Deals <color=#ff2244><size=+20>120</size></color> damage", Vector2(40, 160), 40.0, Vector2(800, 120))
+	var img := await _render("style_sheet")
+	var a := _ink(img, Rect2i(40, 30, 800, 100))
+	var b := _ink(img, Rect2i(40, 150, 800, 100))
+	_check("styles: <style=...> does what its tags do", absi(a - b) < maxi(a, b) / 10 + 20, "styled=%d written out=%d" % [a, b])
+	_check("styles: and the sizes match",
+			node.get_text_size().distance_to(same.get_text_size()) < 1.0,
+			"%s vs %s" % [str(node.get_text_size()), str(same.get_text_size())])
+
+func _test_one_draw_call_per_atlas() -> void:
+	_clear()
+	var node := _text("", Vector2(40, 40), 48.0, Vector2(1000, 200))
+	node.text = "<color=#ff0000>a</color><b>b</b><size=20>c</size><i>d</i><u>e</u>"
+	node.outline_width = 3.0
+	node.shadow_color = Color(0, 0, 0, 1)
+	await _render()
+	var meshes: int = node.get("_meshes").size()
+	_check("text: every style in one font goes in one mesh", meshes <= 2,
+			"%d meshes (one for the letters, one for the underline)" % meshes)
+
+func _test_text_is_masked() -> void:
+	_clear()
+	var mask := SoftMask.new()
+	mask.position = Vector2(40, 40)
+	mask.size = Vector2(240, 120)
+	mask.radius = 0.0
+	_stage.add_child(mask)
+	var inside := MsdfText.new()
+	inside.font = _font("res://demo/fonts/Inter-Regular.otf")
+	inside.text = "WWWWWWWW"
+	inside.font_size = 60.0
+	inside.autowrap = false
+	inside.size = Vector2(800, 120)
+	mask.add_child(inside)
+	var free := _text("WWWWWWWW", Vector2(40, 200), 60.0, Vector2(800, 120))
+	var img := await _render("text_masked")
+	# past the right edge of the mask the masked copy must be empty while the free one still has ink
+	var past_masked := _ink(img, Rect2i(290, 40, 200, 120))
+	var past_free := _ink(img, Rect2i(290, 200, 200, 120))
+	_check("mask + text: a soft mask cuts the text", past_masked == 0 and past_free > 50,
+			"masked=%d free=%d" % [past_masked, past_free])
+	_check("mask + text: what is inside the mask is still drawn", _ink(img, Rect2i(40, 40, 240, 120)) > 50)
+	_check("mask + text: the text got the mask's material",
+			inside.material != null and inside.material.has_meta("zf_soft_mask"))
+	_check("mask + text: a text outside any mask keeps its plain one",
+			free.material != null and not free.material.has_meta("zf_soft_mask"))

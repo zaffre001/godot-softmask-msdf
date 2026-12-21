@@ -1,0 +1,588 @@
+@tool
+@icon("res://addons/zaffre_msdf_text/icons/msdf_text.svg")
+class_name MsdfText
+extends Control
+## Text drawn from a distance field, so it stays sharp at any size.
+##
+## Godot shapes and breaks the text (HarfBuzz and the Unicode bidirectional algorithm), so Arabic letters join, marks sit where
+## the font puts them, and right to left mixes with left to right. This node turns the result into one mesh: the colour, size,
+## outline and shadow of every letter ride in the mesh, so letters in one font draw in one call whatever their style.
+##
+## Outlines, shadows and glows reach at most half of the distance range of the font. [method MsdfFont.reach] says how far that
+## is at a given size.
+
+const Tags := preload("res://addons/zaffre_msdf_text/msdf_tags.gd")
+const Materials := preload("res://addons/zaffre_msdf_text/msdf_materials.gd")
+
+const KIND_GLYPH := 0.0
+const KIND_SHADOW := 1.0
+const KIND_SPRITE := 2.0
+const KIND_SOLID := 3.0
+const KIND_BITMAP := 4.0
+
+## How far italic leans, as a part of the height.
+const ITALIC_SLANT := 0.22
+## How much bold grows the letters, as a part of the size.
+const BOLD_GROWTH := 0.035
+
+enum Effect {
+	NONE, ## Plain text.
+	AURORA, ## Green, blue and violet bands that drift slowly.
+	HOLOGRAM, ## A projection: scan lines, shifting colours, a slight flicker.
+}
+
+## Control already has a TextDirection of its own, so this one is named apart from it.
+enum Writing {
+	AUTO, ## Right to left when the paragraph starts with Arabic or Hebrew.
+	LTR,
+	RTL,
+}
+
+@export_multiline var text: String = "":
+	set(value):
+		if text == value:
+			return
+		text = value
+		_mark_dirty()
+## The font to draw. Make one with Create Resource > MsdfFont and point it at a ttf or otf.
+@export var font: MsdfFont = null:
+	set(value):
+		if font == value:
+			return
+		if font != null and font.changed.is_connected(_mark_dirty):
+			font.changed.disconnect(_mark_dirty)
+		font = value
+		if font != null and not font.changed.is_connected(_mark_dirty):
+			font.changed.connect(_mark_dirty)
+		_mark_dirty()
+@export_range(4.0, 512.0, 0.5, "or_greater") var font_size: float = 32.0:
+	set(value):
+		font_size = maxf(1.0, value)
+		_mark_dirty()
+@export var color: Color = Color.WHITE:
+	set(value):
+		color = value
+		_mark_dirty()
+
+@export_group("Layout")
+@export var horizontal_alignment: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT:
+	set(value):
+		horizontal_alignment = value
+		_mark_dirty()
+@export var vertical_alignment: VerticalAlignment = VERTICAL_ALIGNMENT_TOP:
+	set(value):
+		vertical_alignment = value
+		_mark_dirty()
+## Break lines at the width of this node.
+@export var autowrap: bool = true:
+	set(value):
+		autowrap = value
+		_mark_dirty()
+## Also break between characters, for scripts that are written without spaces.
+@export var break_anywhere: bool = false:
+	set(value):
+		break_anywhere = value
+		_mark_dirty()
+@export_range(-64.0, 64.0, 0.1, "or_greater", "or_less") var line_spacing: float = 0.0:
+	set(value):
+		line_spacing = value
+		_mark_dirty()
+@export var writing_direction: Writing = Writing.AUTO:
+	set(value):
+		writing_direction = value
+		_mark_dirty()
+## Language code, such as "ar" or "ja". It picks the forms a script uses where fonts differ by language.
+@export var language: String = "":
+	set(value):
+		language = value
+		_mark_dirty()
+
+@export_group("Outline and shadow")
+## Width of the outline in pixels. At most half the distance range of the font.
+@export_range(0.0, 64.0, 0.1, "or_greater") var outline_width: float = 0.0:
+	set(value):
+		outline_width = maxf(0.0, value)
+		_mark_dirty()
+@export var outline_color: Color = Color.BLACK:
+	set(value):
+		outline_color = value
+		_mark_dirty()
+@export var shadow_color: Color = Color(0.0, 0.0, 0.0, 0.0):
+	set(value):
+		shadow_color = value
+		_mark_dirty()
+@export var shadow_offset: Vector2 = Vector2(0.0, 4.0):
+	set(value):
+		shadow_offset = value
+		_mark_dirty()
+## How far the shadow is spread beyond the letters, in pixels.
+@export_range(0.0, 64.0, 0.1, "or_greater") var shadow_spread: float = 0.0:
+	set(value):
+		shadow_spread = maxf(0.0, value)
+		_mark_dirty()
+@export_range(0.0, 64.0, 0.1, "or_greater") var shadow_blur: float = 2.0:
+	set(value):
+		shadow_blur = maxf(0.0, value)
+		_mark_dirty()
+
+@export_group("Rich text")
+## Read the tags in the text. Turn it off for text that players type.
+@export var rich_text: bool = true:
+	set(value):
+		rich_text = value
+		_mark_dirty()
+## Pictures that <sprite=...> can put in the line.
+@export var sprites: MsdfSpriteSheet = null:
+	set(value):
+		if sprites != null and sprites.changed.is_connected(_mark_dirty):
+			sprites.changed.disconnect(_mark_dirty)
+		sprites = value
+		if sprites != null and not sprites.changed.is_connected(_mark_dirty):
+			sprites.changed.connect(_mark_dirty)
+		_mark_dirty()
+## Named sets of tags that <style=...> stands for. Left empty, [member MsdfStyleSheet.default_sheet] is used.
+@export var style_sheet: MsdfStyleSheet = null:
+	set(value):
+		style_sheet = value
+		_mark_dirty()
+
+@export_group("Light effect")
+@export var effect: Effect = Effect.NONE:
+	set(value):
+		effect = value
+		_mark_dirty()
+## How far the light reaches outside the letters, in pixels. 0 fills only the inside.
+@export_range(0.0, 64.0, 0.1, "or_greater") var glow_width: float = 0.0:
+	set(value):
+		glow_width = maxf(0.0, value)
+		_mark_dirty()
+@export_range(0.0, 2.0, 0.01) var glow_strength: float = 0.8:
+	set(value):
+		glow_strength = clampf(value, 0.0, 2.0)
+		_mark_dirty()
+
+## The time the light effects are drawn at. Set it every frame to keep them moving while the tree is paused.
+static var effect_time: float = 0.0
+static var _live: Array[MsdfText] = []
+
+var _dirty := true
+var _meshes: Array[ArrayMesh] = []
+var _textures: Array[RID] = []
+var _text_size := Vector2.ZERO
+var _link_rects: Dictionary = {}
+var _material: ShaderMaterial = null
+
+func _init() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+func _enter_tree() -> void:
+	if not _live.has(self):
+		_live.append(self)
+	_mark_dirty()
+
+func _exit_tree() -> void:
+	_live.erase(self)
+	Materials.sweep()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED:
+		if autowrap:
+			_mark_dirty()
+
+func _mark_dirty() -> void:
+	_dirty = true
+	update_minimum_size()
+	queue_redraw()
+
+## Builds every text again. Call it after changing a style sheet or a sprite sheet while texts are shown.
+static func refresh_all() -> void:
+	for node in _live:
+		if is_instance_valid(node):
+			node._mark_dirty()
+
+func _process(_delta: float) -> void:
+	if effect == Effect.NONE:
+		return
+	if not Engine.is_editor_hint():
+		effect_time = float(Time.get_ticks_msec()) * 0.001
+	var current := material
+	if current is ShaderMaterial:
+		(current as ShaderMaterial).set_shader_parameter("msdf_effect_time", effect_time)
+
+func _get_minimum_size() -> Vector2:
+	if _dirty:
+		_build()
+	return Vector2(0.0, _text_size.y) if autowrap else _text_size
+
+func _draw() -> void:
+	if _dirty:
+		_build()
+	for i in _meshes.size():
+		RenderingServer.canvas_item_add_mesh(get_canvas_item(), _meshes[i].get_rid(), Transform2D(), Color.WHITE, _textures[i])
+
+## The size the text takes, after the last build.
+func get_text_size() -> Vector2:
+	if _dirty:
+		_build()
+	return _text_size
+
+## Where a link is on this node, as a list of rectangles. Empty when there is no such link.
+func get_link_rects(id: String) -> Array:
+	if _dirty:
+		_build()
+	return _link_rects.get(id, [])
+
+## The id of the link under a point in the local space of this node, or "" when there is none.
+func link_at(point: Vector2) -> String:
+	if _dirty:
+		_build()
+	for id: String in _link_rects:
+		for rect: Rect2 in _link_rects[id]:
+			if rect.has_point(point):
+				return id
+	return ""
+
+# --- building ----------------------------------------------------------------------------------------------------------
+
+func _sync_material() -> void:
+	var wanted := Materials.get_material(
+			sprites.texture if sprites != null else null,
+			int(effect), glow_width, glow_strength)
+	if _material == wanted:
+		return
+	_material = wanted
+	# Only replace a material this addon made, so a mask variant or a material of the user's own is left alone
+	if material == null or (material is ShaderMaterial and material.has_meta("zf_msdf_text")):
+		material = wanted
+		_tell_parents()
+
+func _tell_parents() -> void:
+	var node := get_parent()
+	while node != null:
+		if node.has_method("notify_material_changed"):
+			node.call("notify_material_changed", self)
+			return
+		node = node.get_parent()
+
+func _build() -> void:
+	_dirty = false
+	for mesh in _meshes:
+		mesh.clear_surfaces()
+	_meshes.clear()
+	_textures.clear()
+	_link_rects.clear()
+	_text_size = Vector2.ZERO
+	_sync_material()
+	if font == null:
+		return
+	var base_font := font.get_font()
+	if base_font == null:
+		return
+
+	var sheet := style_sheet if style_sheet != null else MsdfStyleSheet.default_sheet
+	var runs := Tags.parse(text, font_size, color, rich_text, sheet)
+	var para := TextParagraph.new()
+	para.clear()
+	para.width = size.x if autowrap else -1.0
+	para.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_TRIM_EDGE_SPACES
+	if break_anywhere:
+		para.break_flags |= TextServer.BREAK_GRAPHEME_BOUND
+	match writing_direction:
+		Writing.LTR: para.direction = TextServer.DIRECTION_LTR
+		Writing.RTL: para.direction = TextServer.DIRECTION_RTL
+		_: para.direction = TextServer.DIRECTION_AUTO
+
+	var styles: Array[Dictionary] = []
+	var objects: Dictionary = {}
+	var cap := _cap_height(base_font)
+	for run: Dictionary in runs:
+		var style: Dictionary = run["style"]
+		if run["kind"] == Tags.KIND_SPRITE:
+			var region := sprites.region_of(run["id"]) if sprites != null else Rect2()
+			if region.size.x <= 0.0 or region.size.y <= 0.0:
+				continue
+			var height: float = cap * style["size"] / font_size * sprites.scale
+			var sprite_size := Vector2(height * region.size.x / region.size.y, height)
+			var key := objects.size()
+			objects[key] = {"region": region, "style": style, "tint": run["tint"], "size": sprite_size}
+			para.add_object(key, sprite_size, INLINE_ALIGNMENT_BASELINE_TO,
+					1, -height * (sprites.middle - 0.5) - height * 0.5)
+			continue
+		var at := styles.size()
+		styles.append(style)
+		para.add_string(run["text"], base_font, int(roundf(style["size"])), language, at)
+
+	var buckets: Dictionary = {}
+	var ts := TextServerManager.get_primary_interface()
+	var y := 0.0
+	var widest := 0.0
+	for line in para.get_line_count():
+		var rid := para.get_line_rid(line)
+		var ascent := para.get_line_ascent(line)
+		var descent := para.get_line_descent(line)
+		var line_width := para.get_line_width(line)
+		widest = maxf(widest, line_width)
+		var baseline := y + ascent
+		var pen := _line_origin(line_width)
+		var glyphs := ts.shaped_text_get_glyphs(rid)
+		for g: Dictionary in glyphs:
+			var style: Dictionary = _style_of(ts, rid, styles, int(g.get("span_index", -1)))
+			var repeat: int = maxi(int(g.get("repeat", 1)), 1)
+			for _r in repeat:
+				_emit_glyph(buckets, g, style, Vector2(pen, baseline))
+				pen += float(g["advance"])
+		# the pictures in this line
+		for key: Variant in para.get_line_objects(line):
+			if not objects.has(key):
+				continue
+			var rect: Rect2 = para.get_line_object_rect(line, key)
+			var info: Dictionary = objects[key]
+			_emit_sprite(buckets, rect, info, Vector2(_line_origin(line_width), y))
+		y += ascent + descent + line_spacing
+	_text_size = Vector2(widest if not autowrap else maxf(widest, 0.0), maxf(y - line_spacing, 0.0))
+
+	var shift := _vertical_shift()
+	for key: Variant in buckets:
+		var bucket: Dictionary = buckets[key]
+		var mesh := _make_mesh(bucket, shift)
+		if mesh != null:
+			_meshes.append(mesh)
+			_textures.append(bucket["texture"])
+	if not shift.is_zero_approx():
+		for id: String in _link_rects:
+			var moved: Array = []
+			for rect: Rect2 in _link_rects[id]:
+				moved.append(Rect2(rect.position + shift, rect.size))
+			_link_rects[id] = moved
+
+## The look of the run a glyph came from. A picture in the line has no run of its own, so it has no style here.
+func _style_of(ts: TextServer, rid: RID, styles: Array[Dictionary], span: int) -> Dictionary:
+	if span < 0 or span >= ts.shaped_get_span_count(rid):
+		return {}
+	var meta: Variant = ts.shaped_get_span_meta(rid, span)
+	if meta is int and meta >= 0 and meta < styles.size():
+		return styles[meta]
+	return {}
+
+func _cap_height(base_font: Font) -> float:
+	return base_font.get_ascent(int(roundf(font_size))) * 0.72
+
+func _line_origin(line_width: float) -> float:
+	match horizontal_alignment:
+		HORIZONTAL_ALIGNMENT_CENTER:
+			return (size.x - line_width) * 0.5
+		HORIZONTAL_ALIGNMENT_RIGHT:
+			return size.x - line_width
+		_:
+			return 0.0
+
+func _vertical_shift() -> Vector2:
+	match vertical_alignment:
+		VERTICAL_ALIGNMENT_CENTER:
+			return Vector2(0.0, (size.y - _text_size.y) * 0.5)
+		VERTICAL_ALIGNMENT_BOTTOM:
+			return Vector2(0.0, size.y - _text_size.y)
+		_:
+			return Vector2.ZERO
+
+func _bucket(buckets: Dictionary, texture: RID) -> Dictionary:
+	var key := texture.get_id()
+	if not buckets.has(key):
+		buckets[key] = {
+			"texture": texture,
+			"shadow": [],
+			"main": [],
+		}
+	return buckets[key]
+
+func _emit_glyph(buckets: Dictionary, g: Dictionary, style: Dictionary, pen: Vector2) -> void:
+	var frid: RID = g["font_rid"]
+	var index: int = int(g["index"])
+	if not frid.is_valid() or index == 0:
+		return
+	var ts := TextServerManager.get_primary_interface()
+	var size_key := Vector2i(int(g["font_size"]), 0)
+	var glyph_size: Vector2 = ts.font_get_glyph_size(frid, size_key, index)
+	if glyph_size.x <= 0.0 or glyph_size.y <= 0.0:
+		_emit_decoration(buckets, g, style, pen)
+		return
+	var texture: RID = ts.font_get_glyph_texture_rid(frid, size_key, index)
+	var atlas: Vector2 = ts.font_get_glyph_texture_size(frid, size_key, index)
+	if atlas.x <= 0.0 or atlas.y <= 0.0:
+		return
+	var uv_px: Rect2 = ts.font_get_glyph_uv_rect(frid, size_key, index)
+	var uv := Rect2(uv_px.position / atlas, uv_px.size / atlas)
+	var offset: Vector2 = ts.font_get_glyph_offset(frid, size_key, index)
+	var at: Vector2 = pen + Vector2(g["offset"]) + offset
+	var rect := Rect2(at, glyph_size)
+
+	var is_msdf: bool = ts.font_is_multichannel_signed_distance_field(frid)
+	var range_local := 1.0
+	if is_msdf:
+		var msdf_size: int = maxi(ts.font_get_msdf_size(frid), 1)
+		range_local = float(ts.font_get_msdf_pixel_range(frid)) * float(g["font_size"]) / float(msdf_size)
+	var reach := range_local * 0.5
+	var face: Color = style.get("color", color)
+	face.a *= style.get("alpha", 1.0)
+	var bold: float = BOLD_GROWTH * float(g["font_size"]) if style.get("bold", false) else 0.0
+	var slant: float = ITALIC_SLANT if style.get("italic", false) else 0.0
+	var bucket := _bucket(buckets, texture)
+
+	if shadow_color.a > 0.0 and is_msdf:
+		var spread := minf(shadow_spread, maxf(reach - 0.01, 0.0))
+		bucket["shadow"].append({
+			"rect": Rect2(rect.position + shadow_offset, rect.size),
+			"uv": uv,
+			"color": Color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a * face.a),
+			"c0": Color(range_local, spread + bold, KIND_SHADOW, shadow_blur),
+			"c1": Color(0, 0, 0, 0),
+			"slant": slant,
+			"baseline": pen.y + shadow_offset.y,
+		})
+	var outline := minf(outline_width, maxf(reach - bold - 0.01, 0.0))
+	bucket["main"].append({
+		"rect": rect,
+		"uv": uv,
+		"color": face,
+		"c0": Color(range_local, bold + outline, KIND_GLYPH if is_msdf else KIND_BITMAP, bold),
+		"c1": Color(outline_color.r, outline_color.g, outline_color.b,
+				outline_color.a * face.a if outline > 0.0 else 0.0),
+		"slant": slant,
+		"baseline": pen.y,
+	})
+	_emit_decoration(buckets, g, style, pen)
+
+## Underline, strikethrough and the rectangle a link takes.
+func _emit_decoration(buckets: Dictionary, g: Dictionary, style: Dictionary, pen: Vector2) -> void:
+	var advance: float = float(g.get("advance", 0.0))
+	if advance <= 0.0:
+		return
+	var span_size: float = style.get("size", font_size)
+	var face: Color = style.get("color", color)
+	face.a *= style.get("alpha", 1.0)
+	var bucket := _bucket(buckets, RID())
+	var thickness := maxf(span_size * 0.06, 1.0)
+	if style.get("underline", false):
+		bucket["main"].append(_solid(Rect2(pen.x, pen.y + span_size * 0.12, advance, thickness), face))
+	if style.get("strike", false):
+		bucket["main"].append(_solid(Rect2(pen.x, pen.y - span_size * 0.26, advance, thickness), face))
+	var link: String = style.get("link", "")
+	if not link.is_empty():
+		var rect := Rect2(pen.x, pen.y - span_size * 0.8, advance, span_size * 1.1)
+		var list: Array = _link_rects.get(link, [])
+		list.append(rect)
+		_link_rects[link] = list
+
+func _solid(rect: Rect2, face: Color) -> Dictionary:
+	return {
+		"rect": rect,
+		"uv": Rect2(0, 0, 1, 1),
+		"color": face,
+		"c0": Color(1.0, 0.0, KIND_SOLID, 0.0),
+		"c1": Color(0, 0, 0, 0),
+		"slant": 0.0,
+		"baseline": rect.position.y,
+	}
+
+func _emit_sprite(buckets: Dictionary, rect: Rect2, info: Dictionary, line_origin: Vector2) -> void:
+	if sprites == null or sprites.texture == null:
+		return
+	var atlas := sprites.texture.get_size()
+	if atlas.x <= 0.0 or atlas.y <= 0.0:
+		return
+	var region: Rect2 = info["region"]
+	var style: Dictionary = info["style"]
+	var face := Color.WHITE
+	if info["tint"]:
+		face = style.get("color", color)
+		face.a *= style.get("alpha", 1.0)
+	else:
+		face.a = style.get("alpha", 1.0)
+	var bucket := _bucket(buckets, RID())
+	bucket["main"].append({
+		"rect": Rect2(rect.position + Vector2(line_origin.x, line_origin.y), rect.size),
+		"uv": Rect2(region.position / atlas, region.size / atlas),
+		"color": face,
+		"c0": Color(1.0, 0.0, KIND_SPRITE, 0.0),
+		"c1": Color(0, 0, 0, 0),
+		"slant": 0.0,
+		"baseline": rect.position.y,
+	})
+
+func _make_mesh(bucket: Dictionary, shift: Vector2) -> ArrayMesh:
+	var quads: Array = bucket["shadow"] + bucket["main"]
+	if quads.is_empty():
+		return null
+	var verts := PackedVector2Array()
+	var uvs := PackedVector2Array()
+	var colors := PackedColorArray()
+	var c0 := PackedFloat32Array()
+	var c1 := PackedFloat32Array()
+	var indices := PackedInt32Array()
+	verts.resize(quads.size() * 4)
+	uvs.resize(quads.size() * 4)
+	colors.resize(quads.size() * 4)
+	c0.resize(quads.size() * 16)
+	c1.resize(quads.size() * 16)
+	indices.resize(quads.size() * 6)
+	var v := 0
+	var f := 0
+	var i := 0
+	for quad: Dictionary in quads:
+		var rect: Rect2 = quad["rect"]
+		var uv: Rect2 = quad["uv"]
+		var slant: float = quad["slant"]
+		var baseline: float = quad["baseline"]
+		var corners := [
+			rect.position,
+			Vector2(rect.end.x, rect.position.y),
+			rect.end,
+			Vector2(rect.position.x, rect.end.y),
+		]
+		var uv_corners := [
+			uv.position,
+			Vector2(uv.end.x, uv.position.y),
+			uv.end,
+			Vector2(uv.position.x, uv.end.y),
+		]
+		var face: Color = quad["color"]
+		var a: Color = quad["c0"]
+		var b: Color = quad["c1"]
+		for k in 4:
+			var point: Vector2 = corners[k]
+			if slant != 0.0:
+				point.x += (baseline - point.y) * slant
+			verts[v + k] = point + shift
+			uvs[v + k] = uv_corners[k]
+			colors[v + k] = face
+			c0[f + k * 4 + 0] = a.r
+			c0[f + k * 4 + 1] = a.g
+			c0[f + k * 4 + 2] = a.b
+			c0[f + k * 4 + 3] = a.a
+			c1[f + k * 4 + 0] = b.r
+			c1[f + k * 4 + 1] = b.g
+			c1[f + k * 4 + 2] = b.b
+			c1[f + k * 4 + 3] = b.a
+		indices[i + 0] = v + 0
+		indices[i + 1] = v + 1
+		indices[i + 2] = v + 2
+		indices[i + 3] = v + 0
+		indices[i + 4] = v + 2
+		indices[i + 5] = v + 3
+		v += 4
+		f += 16
+		i += 6
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_CUSTOM0] = c0
+	arrays[Mesh.ARRAY_CUSTOM1] = c1
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var format := (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) \
+			| (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, format)
+	return mesh

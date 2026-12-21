@@ -1,0 +1,160 @@
+# MsdfText and friends
+
+`addons/zaffre_msdf_text`, Godot 4.8 or newer. `MsdfText` is a `@tool` script, so it draws in the editor.
+
+Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. This addon turns the result into one `ArrayMesh` per atlas texture and draws it with `RenderingServer.canvas_item_add_mesh`. There is no font to bake and no step to re-run when the text changes.
+
+## MsdfFont
+
+A resource that sets a font file up as a distance field. Make one with **Create Resource > MsdfFont**, or in code.
+
+| Property | Type | Default | Does |
+|---|---|---|---|
+| `source` | `Font` | `null` | The ttf or otf. It is not changed; the settings go on a copy |
+| `msdf_size` | `int` | `64` | Size in pixels the field is baked at. Larger keeps more of the shape of small, busy letters |
+| `pixel_range` | `int` | `16` | Width of the field in texels. Outlines, shadows and glows reach half of it |
+| `fallbacks` | `Array[Font]` | `[]` | Fonts to take characters from that `source` lacks, set up the same way |
+
+```gdscript
+font.get_font()                 # the Font to hand to TextParagraph, built once and kept
+font.reach(font_size)           # how far an outline, shadow blur or glow can go, in pixels
+font.distance_range(font_size)  # the whole range at that size, in pixels
+```
+
+**The width limit.** `reach(font_size) == font_size * pixel_range / 2 / msdf_size`. With the defaults a 40 px text gets 5 px. Past it the effect is cut off silently: an outline looks clipped or square, a glow stops dead. To fix it raise `pixel_range` to at least `ceil(width * 2 * msdf_size / font_size)`; it goes to 64.
+
+Godot's own default distance range is 2 texels. That is enough for plain text and far too small for an outline, which is why this starts at 16. A wider range costs atlas space, so give titles their own `MsdfFont` rather than widening the body font.
+
+One `MsdfFont` is one atlas, shared across every size it is drawn at. Two `MsdfText` nodes at 16 px and 96 px with the same font still draw in one call.
+
+## MsdfText
+
+| Property | Type | Default | Does |
+|---|---|---|---|
+| `text` | `String` | `""` | Tags are read when `rich_text` is on |
+| `font` | `MsdfFont` | `null` | |
+| `font_size` | `float` | `32.0` | In pixels |
+| `color` | `Color` | white | Colour of the face |
+| `horizontal_alignment` | `HorizontalAlignment` | `LEFT` | |
+| `vertical_alignment` | `VerticalAlignment` | `TOP` | Inside the node's rectangle |
+| `autowrap` | `bool` | `true` | Break lines at the width of this node |
+| `break_anywhere` | `bool` | `false` | Also break between characters |
+| `line_spacing` | `float` | `0.0` | Added to the line height |
+| `writing_direction` | `Writing` | `AUTO` | `AUTO`, `LTR`, `RTL`. Named apart because `Control` has a `TextDirection` of its own |
+| `language` | `String` | `""` | `"ar"`, `"ja"`, ... where a script changes by language |
+| `outline_width` | `float` | `0.0` | In pixels, at most `font.reach(font_size)` |
+| `outline_color` | `Color` | black | |
+| `shadow_color` | `Color` | clear | A shadow is drawn when its alpha is above 0 |
+| `shadow_offset` | `Vector2` | `(0, 4)` | |
+| `shadow_spread` | `float` | `0.0` | How far the shadow is spread beyond the letters |
+| `shadow_blur` | `float` | `2.0` | |
+| `rich_text` | `bool` | `true` | Turn it off for text that players type |
+| `sprites` | `MsdfSpriteSheet` | `null` | |
+| `style_sheet` | `MsdfStyleSheet` | `null` | Left empty, `MsdfStyleSheet.default_sheet` is used |
+| `effect` | `Effect` | `NONE` | `NONE`, `AURORA`, `HOLOGRAM` |
+| `glow_width` | `float` | `0.0` | How far the light reaches outside the letters. 0 fills only the inside |
+| `glow_strength` | `float` | `0.8` | |
+
+```gdscript
+text.get_text_size()         # the size the text took, after the last build
+text.get_link_rects(id)      # Array[Rect2] of where a link is; empty when there is no such link
+text.link_at(point)          # the id of the link under a point in this node's space, or ""
+MsdfText.refresh_all()       # build every text again
+MsdfText.effect_time         # static float; set it every frame to keep the light moving while paused
+```
+
+Shadow quads are put in the mesh before the face quads, so a shadow never falls over a letter of the same text.
+
+## Rich text
+
+| Tag | Does |
+|---|---|
+| `<b>` `<i>` `<u>` `<s>` | Bold, italic, underline, strikethrough |
+| `<color=#3ddbb4>` `<#3ddbb4>` `<color=red>` | Colour of the face |
+| `<alpha=#80>` | Opacity, until the next one or `</alpha>` |
+| `<size=48>` `<size=+8>` `<size=150%>` | Font size in pixels, a change, or a part of the node's `font_size` |
+| `<br>` | Line break |
+| `<noparse>` | Shows tags as plain text until `</noparse>` |
+| `<sprite=coin>` `<sprite=3>` `<sprite name="coin" tint=1>` | A picture from `sprites`, by name or index |
+| `<link=id>` | A part that can be clicked |
+| `<style=Damage>` | The tags of a style in the style sheet |
+
+Anything else in angle brackets is shown as it is — `<notatag>` prints. Bold grows the letters and italic leans them, both out of the one baked font; for proper bold or italic shapes, point a second `MsdfFont` at the bold or italic file.
+
+## Pictures, links and style sheets
+
+```gdscript
+var sheet := MsdfSpriteSheet.new()
+sheet.texture = icons
+sheet.regions = {"coin": Rect2(0, 0, 32, 32), "gem": Rect2(32, 0, 32, 32)}
+sheet.scale = 1.0        # 1 is as tall as a capital letter
+sheet.middle = 0.5       # where the picture sits across the line
+sheet.names()            # PackedStringArray of the names
+sheet.region_of("coin")  # a name or an index
+```
+
+A text with a sheet gets a material that also reads the sheet, so the pictures go in the batch of the text. One material per (sheet, effect, glow width, glow strength); texts that are drawn the same way share it.
+
+```gdscript
+var links := MsdfLinks.new()
+links.clicked.connect(func(id: String) -> void: open(id))
+links.hovered.connect(func(id: String) -> void: show_tip(id))
+text.add_child(links)
+```
+
+`MsdfLinks` answers `_has_point` only where a link is, so clicks elsewhere go on to the parents and a text inside a button is still the button. It finds the text by being its child, or set `text_node`.
+
+```gdscript
+var style := MsdfStyle.new()
+style.name = &"Damage"
+style.opening = "<b><color=#ff4a5e><size=+14>"
+style.closing = ""           # empty closes the opening tags
+var styles := MsdfStyleSheet.new()
+styles.styles = [style]
+MsdfStyleSheet.default_sheet = styles    # or text.style_sheet = styles
+```
+
+After changing a shared sheet while texts are on screen, call `MsdfText.refresh_all()`.
+
+## Light effects
+
+```gdscript
+text.effect = MsdfText.Effect.AURORA     # or HOLOGRAM
+text.glow_width = 14.0                   # 0 fills only the inside of the letters
+text.glow_strength = 0.85
+```
+
+Aurora drifts green, blue and violet bands through the letters; hologram adds scan lines, shifting colours and a flicker. Both tint the colour of the text, so they show best on white. A glow is drawn as a layer under the whole text, so it does not fall on the letter before. Outlines and shadows still work over it.
+
+A wide glow needs a wide distance range — `pixel_range` 24 or more for a glow of about a tenth of the font size — and is clamped to `font.reach(font_size)` like an outline.
+
+## Moving from Label and RichTextLabel
+
+| Godot | MsdfText |
+|---|---|
+| `text` | `text` |
+| `label_settings.font` | `font.source` on an `MsdfFont` |
+| `label_settings.font_size` | `font_size` |
+| `label_settings.font_color` | `color` |
+| `label_settings.outline_size` / `outline_color` | `outline_width` / `outline_color` |
+| `label_settings.shadow_color` / `shadow_offset` / `shadow_size` | `shadow_color` / `shadow_offset` / `shadow_blur` |
+| `horizontal_alignment` / `vertical_alignment` | the same |
+| `autowrap_mode` | `autowrap`, plus `break_anywhere` for `ARBITRARY` |
+| `text_direction` | `writing_direction` (`Writing.AUTO` / `LTR` / `RTL`) |
+| `language` | `language` |
+| `[b] [i] [u] [s]` | `<b> <i> <u> <s>` |
+| `[color=...]` | `<color=...>` or `<#rgb>` |
+| `[font_size=...]` | `<size=...>` |
+| `[img]` | `<sprite=...>` with an `MsdfSpriteSheet` |
+| `[url=id]` + `meta_clicked` | `<link=id>` + `MsdfLinks.clicked` |
+| `fit_content`, `[table]`, `[font]`, `scroll_active` | no equivalent — keep `RichTextLabel` |
+
+`outline_size` and `outline_width` are both in pixels but are not drawn the same way, so set the new one by eye rather than copying the number. Whatever you pick, it is clamped to `font.reach(font_size)`.
+
+## Limits
+
+- No input field, no auto-sizing, no ellipsis or page overflow.
+- No vertical text and no colour emoji.
+- A bitmap font draws, but without a distance field, so it takes no outline or glow.
+
+Line breaking is Godot's: its ICU build breaks Thai between words without U+200B, and keeps Korean words whole.
