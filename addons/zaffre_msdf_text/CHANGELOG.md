@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.8
+
+- Handing a text's letters to the rendering server takes less than half the time: 0.4 to 0.6 ms for 3,500 characters with
+  a shadow, where 0.1.7 took 1.6 to 2.3, in three runs of each side by side. Each letter is now a textured rectangle
+  rather than a four-point primitive, so a text keeps two rectangles and a colour for each letter where it kept three
+  arrays. Laying the same text out took 15 to 23 ms in those runs, against 24 to 35; short texts are laid out no faster.
+  Rectangles batch across nodes as the primitives did. An italic letter is leaned by a transform, which Godot keeps with
+  each rectangle, so upright and italic letters still share a draw call.
+- A text of pictures or underlines alone is drawn with the atlas of its own `MsdfFont`, so it shares a draw call with other
+  texts in that font. It took the atlas of whichever text was laid out last, and split the batch when that one had another
+  font.
+- On italic letters, the bands of a light effect lean with the letter. Everything else is drawn as before: the demo pages
+  differ from 0.1.7 in a handful of pixels, apart from the light effects, which move.
+
 ## 0.1.7
 
 - A new text is laid out faster. 1,000 short texts that each got a new text every frame took 156 to 172 ms of the main

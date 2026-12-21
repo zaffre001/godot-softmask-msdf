@@ -5,8 +5,8 @@ extends Control
 ## Text drawn from a distance field, so it stays sharp at any size.
 ##
 ## Godot shapes and breaks the text (HarfBuzz and the Unicode bidirectional algorithm), so Arabic letters join, marks sit where
-## the font puts them, and right to left mixes with left to right. This node turns the result into one four-point primitive
-## per letter, the draw command Godot batches across nodes for its own labels. The colour, size, bold and italic of each
+## the font puts them, and right to left mixes with left to right. This node turns the result into one textured
+## rectangle per letter, the draw command Godot batches across nodes for its own labels. The colour, size, bold and italic of each
 ## letter ride in the letter, and the outline and shadow of the node in instance uniforms, so texts in one [MsdfFont] and
 ## one material share a draw call whatever their style.
 ##
@@ -168,9 +168,6 @@ enum Writing {
 		glow_strength = clampf(value, 0.0, 2.0)
 		_mark_dirty()
 
-## The atlas the last text drew from. Underlines and pictures need no atlas, and a text made of nothing else draws them with
-## this one, so it can still share a draw call with the texts beside it.
-static var _last_atlas := RID()
 static var _live: Array[MsdfText] = []
 ## A Hangul letter followed by another, made the first time Korean is kept whole.
 static var _hangul_pair: RegEx = null
@@ -197,14 +194,17 @@ var _base_style: Dictionary = {}
 var _base_look: Look = null
 ## The last set of numbers warned about, so one text does not warn on every build.
 var _warned := ""
-# One entry per quad, in the order they are drawn: four corners, one colour and four atlas coordinates (with the quad's code
-# in them, see msdf_text.gdshaderinc). Quads that share a colour share one array for it.
-var _points: Array[PackedVector2Array] = []
-var _colors: Array[PackedColorArray] = []
-var _uvs: Array[PackedVector2Array] = []
-# The atlas of the quads, in runs: the quads up to _run_ends[i] that are not in an earlier run draw from _run_textures[i]
+# One entry per quad, in the order they are drawn: the rectangle it covers before any lean, the rectangle it samples in
+# texels of its atlas, with the quad's code added to x (see _code), and its colour
+var _rects: Array[Rect2] = []
+var _regions: Array[Rect2] = []
+var _tints := PackedColorArray()
+# The quads in runs that share an atlas and a lean: the quads up to _run_ends[i] that are not in an earlier run draw from
+# _run_textures[i], leaned by _leans[_run_leans[i]]. _leans[0] leans nothing.
 var _run_ends := PackedInt32Array()
 var _run_textures: Array[RID] = []
+var _run_leans := PackedInt32Array()
+var _leans: Array[Transform2D] = [Transform2D.IDENTITY]
 # Kept from build to build, so a new text needs no new paragraph
 var _para: TextParagraph = null
 # The size the last build laid the text out in
@@ -301,14 +301,35 @@ func _get_minimum_size() -> Vector2:
 func _draw() -> void:
 	if _dirty:
 		_build()
-	# Four-point primitives, which Godot batches across nodes as it does the letters of its own labels; a mesh never is
+	# Textured rectangles, the draw command of the letters of Godot's own labels, which it batches across nodes; a mesh it
+	# never batches. An italic letter is leaned by a transform, which Godot keeps with each rectangle without breaking the
+	# batch.
 	var item := get_canvas_item()
+	var lean := 0
 	var start := 0
 	for run in _run_ends.size():
 		var texture := _run_textures[run]
-		for i in range(start, _run_ends[run]):
-			RenderingServer.canvas_item_add_primitive(item, _points[i], _colors[i], _uvs[i], texture)
+		if _run_leans[run] != lean:
+			lean = _run_leans[run]
+			RenderingServer.canvas_item_add_set_transform(item, _leans[lean])
+		if texture.is_valid():
+			for i in range(start, _run_ends[run]):
+				RenderingServer.canvas_item_add_texture_rect_region(item, _rects[i], texture, _regions[i], _tints[i], false,
+						false)
+		else:
+			# Underlines and pictures in a font with no atlas to go with. Without a texture Godot samples the whole of a
+			# rectangle and the code would be lost, so these go as primitives, their regions in 0..1
+			for i in range(start, _run_ends[run]):
+				var at := _rects[i]
+				var uv := _regions[i]
+				RenderingServer.canvas_item_add_primitive(item,
+						PackedVector2Array([at.position, Vector2(at.end.x, at.position.y), at.end, Vector2(at.position.x, at.end.y)]),
+						PackedColorArray([_tints[i]]),
+						PackedVector2Array([uv.position, Vector2(uv.end.x, uv.position.y), uv.end, Vector2(uv.position.x, uv.end.y)]),
+						texture)
 		start = _run_ends[run]
+	if lean != 0:
+		RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
 
 ## The size the text takes, after the last build.
 func get_text_size() -> Vector2:
@@ -412,11 +433,13 @@ func _sync_instance_values() -> void:
 func _build() -> void:
 	_dirty = false
 	_built_for = size
-	_points.clear()
-	_colors.clear()
-	_uvs.clear()
+	_rects.clear()
+	_regions.clear()
+	_tints.clear()
 	_run_ends.clear()
 	_run_textures.clear()
+	_run_leans.clear()
+	_leans.resize(1)
 	_link_rects.clear()
 	_text_size = Vector2.ZERO
 	if _style_due or Engine.is_editor_hint():
@@ -501,13 +524,15 @@ func _build() -> void:
 	var buckets: Array[Bucket] = []
 	var by_texture: Dictionary = {}
 	# Underlines and pictures sample no atlas. They are drawn with the atlas most letters use, in _order
-	var loose := _take_bucket(RID())
+	var loose := _take_bucket(RID(), Vector2.ONE)
 	var shadowed := shadow_color.a > 0.0
 	var bucket := loose
 	var bucket_texture := RID()
 	var known_fonts: Dictionary = font._glyphs
 	var known_here: Dictionary = {}
 	var font_rid := RID()
+	# The leans of italic letters, by slant and the line they lean about
+	var lean_ids: Dictionary = {}
 	for line in line_count:
 		var rid := para.get_line_rid(line)
 		var origin := Vector2(origins[line], baselines[line]) + shift
@@ -517,6 +542,8 @@ func _build() -> void:
 		var span_count := ts.shaped_get_span_count(rid)
 		var span := -2
 		var look: Look = null
+		var lean := 0
+		var shadow_lean := 0
 		for g: Dictionary in ts.shaped_text_get_glyphs(rid):
 			var span_here: int = g.get("span_index", -1)
 			if span_here != span:
@@ -528,6 +555,11 @@ func _build() -> void:
 						look = looks[meta]
 				if look == null:
 					look = _base_look
+				lean = 0
+				shadow_lean = 0
+				if look.slant != 0.0:
+					lean = _lean_id(lean_ids, look.slant, baseline)
+					shadow_lean = _lean_id(lean_ids, look.slant, baseline + shadow_offset.y) if shadowed else 0
 			var advance: float = g["advance"]
 			var glyph_font: RID = g["font_rid"]
 			var index: int = g["index"]
@@ -552,23 +584,27 @@ func _build() -> void:
 						bucket_texture = glyph.texture
 						bucket = by_texture.get(bucket_texture.get_id())
 						if bucket == null:
-							bucket = _take_bucket(bucket_texture)
+							bucket = _take_bucket(bucket_texture, glyph.atlas)
 							by_texture[bucket_texture.get_id()] = bucket
 							buckets.append(bucket)
-					# The letter's corners about its pen position, leaned for italic about the baseline. The distance range,
-					# how far bold grows the letter and how far the outline and the shadow may reach all follow from the
-					# font's settings and the size the quad is drawn at, which the shader reads off the quad itself
-					var lean := look.lean
-					lean.origin = Vector2(pen + nudge.x - look.slant * nudge.y, baseline + nudge.y)
+					# The distance range, how far bold grows the letter and how far the outline and the shadow may reach all
+					# follow from the font's settings and the size the quad is drawn at, which the shader reads off the quad
+					var at := Rect2(glyph.rect.position + Vector2(pen, baseline) + nudge, glyph.rect.size)
+					var region := glyph.region
 					if shadowed and glyph.is_msdf:
-						var cast := lean
-						cast.origin += shadow_offset
-						bucket.shadow_points.append(cast * glyph.corners)
-						bucket.shadow_colors.append(look.shadows)
-						bucket.shadow_uvs.append(glyph.coords_for(look.shadow_code))
-					bucket.points.append(lean * glyph.corners)
-					bucket.colors.append(look.faces)
-					bucket.uvs.append(glyph.coords_for(look.code if glyph.is_msdf else KIND_BITMAP))
+						bucket.shadow_rects.append(Rect2(at.position + shadow_offset, at.size))
+						bucket.shadow_regions.append(Rect2(region.position.x + glyph.lift * look.shadow_code,
+								region.position.y, region.size.x, region.size.y))
+						bucket.shadow_tints.append(look.shadow)
+						bucket.shadow_leans.append(shadow_lean)
+					var code := look.code if glyph.is_msdf else KIND_BITMAP
+					bucket.rects.append(at)
+					bucket.regions.append(Rect2(region.position.x + glyph.lift * code, region.position.y, region.size.x,
+							region.size.y))
+					bucket.tints.append(look.face)
+					bucket.leans.append(lean)
+					if lean != 0:
+						bucket.leaned = true
 				if glyph.drawn != NOTHING and look.decorated and advance > 0.0:
 					_decorate(loose, look, pen, baseline, advance)
 				pen += advance
@@ -578,7 +614,7 @@ func _build() -> void:
 				if objects.has(key):
 					# The object's rect in the line: x from the start of the line, y from its baseline
 					_place_sprite(loose, ts.shaped_text_get_object_rect(rid, key), objects[key], origin)
-	_order(buckets, loose)
+	_order(buckets, loose, base_font)
 	_give_back(loose)
 	for used in buckets:
 		_give_back(used)
@@ -588,21 +624,16 @@ func _build() -> void:
 class Glyph:
 	## QUAD, SPACE (nothing to draw, but an underline goes under it) or NOTHING
 	var drawn: int
-	var size: Vector2
-	## Its corners about the pen position on the baseline, unleaned
-	var corners: PackedVector2Array
+	## Where the letter lies about the pen position on the baseline
+	var rect: Rect2
 	var texture: RID
-	var uv: Rect2
+	## Where it is in its atlas, in texels, and the size of the atlas
+	var region: Rect2
+	var atlas: Vector2
+	## How far a step of the quad's code moves the region: twice the width of the atlas, as the code rides in the whole
+	## part of the atlas coordinate (see _code)
+	var lift: float
 	var is_msdf: bool
-	var _coords: Dictionary = {}
-
-	## Its atlas coordinates for a quad of this code (see _code), made once.
-	func coords_for(code: float) -> PackedVector2Array:
-		var found: Variant = _coords.get(code)
-		if found == null:
-			found = MsdfText._coords(uv, code)
-			_coords[code] = found
-		return found
 
 const QUAD := 0
 const SPACE := 1
@@ -610,36 +641,60 @@ const NOTHING := 2
 
 static func _ask_glyph(ts: TextServer, font_rid: RID, size_key: Vector2i, index: int) -> Glyph:
 	var glyph := Glyph.new()
-	glyph.size = ts.font_get_glyph_size(font_rid, size_key, index)
-	if glyph.size.x <= 0.0 or glyph.size.y <= 0.0:
+	var extent: Vector2 = ts.font_get_glyph_size(font_rid, size_key, index)
+	if extent.x <= 0.0 or extent.y <= 0.0:
 		glyph.drawn = SPACE
 		return glyph
 	# Asking for the texture is also what uploads a page that a new letter was just baked into
 	glyph.texture = ts.font_get_glyph_texture_rid(font_rid, size_key, index)
-	var atlas: Vector2 = ts.font_get_glyph_texture_size(font_rid, size_key, index)
-	if atlas.x <= 0.0 or atlas.y <= 0.0 or not glyph.texture.is_valid():
+	glyph.atlas = ts.font_get_glyph_texture_size(font_rid, size_key, index)
+	if glyph.atlas.x <= 0.0 or glyph.atlas.y <= 0.0 or not glyph.texture.is_valid():
 		glyph.drawn = NOTHING
 		return glyph
-	var uv_px: Rect2 = ts.font_get_glyph_uv_rect(font_rid, size_key, index)
-	glyph.uv = Rect2(uv_px.position / atlas, uv_px.size / atlas)
-	var at: Vector2 = ts.font_get_glyph_offset(font_rid, size_key, index)
-	glyph.corners = PackedVector2Array([at, Vector2(at.x + glyph.size.x, at.y), at + glyph.size,
-			Vector2(at.x, at.y + glyph.size.y)])
+	glyph.rect = Rect2(ts.font_get_glyph_offset(font_rid, size_key, index), extent)
+	glyph.region = ts.font_get_glyph_uv_rect(font_rid, size_key, index)
+	glyph.lift = 2.0 * glyph.atlas.x
 	glyph.is_msdf = ts.font_is_multichannel_signed_distance_field(font_rid)
 	glyph.drawn = QUAD
 	return glyph
 
+## A letter of the font, for the atlas it is in: the texture exists only once a letter has been baked. null when the font has
+## no "0".
+func _any_letter(base_font: Font) -> Glyph:
+	var rids := base_font.get_rids()
+	if rids.is_empty():
+		return null
+	var rid: RID = rids[0]
+	var ts := TextServerManager.get_primary_interface()
+	var px := maxi(int(roundf(font_size)), 1)
+	var index := ts.font_get_glyph_index(rid, px, "0".unicode_at(0), 0)
+	if index == 0:
+		return null
+	var known: Dictionary = font._glyphs.get_or_add(rid, {})
+	var key := (px << 32) | index
+	if not known.has(key):
+		known[key] = _ask_glyph(ts, rid, Vector2i(px, 0), index)
+	return known[key]
+
+## The lean of italic letters by [param slant] about the line at [param about], under its number in _leans.
+func _lean_id(ids: Dictionary, slant: float, about: float) -> int:
+	var key := Vector2(slant, about)
+	var id: int = ids.get(key, 0)
+	if id == 0:
+		id = _leans.size()
+		_leans.append(Transform2D(Vector2(1.0, 0.0), Vector2(-slant, 1.0), Vector2(slant * about, 0.0)))
+		ids[key] = id
+	return id
+
 ## How a run of text looks, worked out once for the run rather than once for each of its letters.
 class Look:
-	## The colour of the letters, as the one colour a primitive takes, and that of their shadow, faded as they are.
-	var faces: PackedColorArray
-	var shadows: PackedColorArray
+	## The colour of the letters, and that of their shadow, faded as they are.
+	var face: Color
+	var shadow: Color
 	## What a distance field letter of this run and its shadow are, as they ride in the atlas coordinate (see _code).
 	var code: float
 	var shadow_code: float
 	var slant: float
-	## Leans a letter's corners about the baseline by slant
-	var lean: Transform2D
 	var size: float
 	var underline: bool
 	var strike: bool
@@ -647,44 +702,53 @@ class Look:
 	## Underlined, struck through or a link, so each letter has more to draw than itself.
 	var decorated: bool
 
-## The quads that sample one atlas, with the shadows apart, because every shadow goes under every letter.
+## The quads that sample one atlas, with the shadows apart, because every shadow goes under every letter. Each quad has the
+## number of its lean, 0 for none.
 class Bucket:
 	var texture: RID
-	var points: Array[PackedVector2Array] = []
-	var colors: Array[PackedColorArray] = []
-	var uvs: Array[PackedVector2Array] = []
-	var shadow_points: Array[PackedVector2Array] = []
-	var shadow_colors: Array[PackedColorArray] = []
-	var shadow_uvs: Array[PackedVector2Array] = []
+	var atlas: Vector2
+	var rects: Array[Rect2] = []
+	var regions: Array[Rect2] = []
+	var tints := PackedColorArray()
+	var leans := PackedInt32Array()
+	var shadow_rects: Array[Rect2] = []
+	var shadow_regions: Array[Rect2] = []
+	var shadow_tints := PackedColorArray()
+	var shadow_leans := PackedInt32Array()
+	## A letter is leaned, so the runs of this bucket split where the lean changes. The shadows of letters lean with them.
+	var leaned := false
 
 # Buckets are lent to one build at a time and come back empty, so a build makes none
 static var _spare_buckets: Array[Bucket] = []
 
-static func _take_bucket(atlas: RID) -> Bucket:
+static func _take_bucket(texture: RID, atlas: Vector2) -> Bucket:
 	var bucket: Bucket = _spare_buckets.pop_back() if not _spare_buckets.is_empty() else Bucket.new()
-	bucket.texture = atlas
+	bucket.texture = texture
+	bucket.atlas = atlas
 	return bucket
 
 static func _give_back(bucket: Bucket) -> void:
-	bucket.points.clear()
-	bucket.colors.clear()
-	bucket.uvs.clear()
-	bucket.shadow_points.clear()
-	bucket.shadow_colors.clear()
-	bucket.shadow_uvs.clear()
+	bucket.rects.clear()
+	bucket.regions.clear()
+	bucket.tints.clear()
+	bucket.leans.clear()
+	bucket.shadow_rects.clear()
+	bucket.shadow_regions.clear()
+	bucket.shadow_tints.clear()
+	bucket.shadow_leans.clear()
+	bucket.leaned = false
 	_spare_buckets.append(bucket)
 
 func _look_of(style: Dictionary) -> Look:
 	var look := Look.new()
 	var face: Color = style.get("color", color)
 	face.a *= style.get("alpha", 1.0)
-	look.faces = PackedColorArray([face])
-	look.shadows = PackedColorArray([Color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a * face.a)])
+	look.face = face
+	look.shadow = Color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a * face.a)
 	var bold := 1.0 if style.get("bold", false) else 0.0
 	look.code = _code(KIND_GLYPH, bold)
 	look.shadow_code = _code(KIND_SHADOW, bold)
 	look.slant = ITALIC_SLANT if style.get("italic", false) else 0.0
-	look.lean = Transform2D(Vector2(1.0, 0.0), Vector2(-look.slant, 1.0), Vector2.ZERO)
 	look.size = style.get("size", font_size)
 	look.underline = style.get("underline", false)
 	look.strike = style.get("strike", false)
@@ -692,33 +756,19 @@ func _look_of(style: Dictionary) -> Look:
 	look.decorated = look.underline or look.strike or not look.link.is_empty()
 	return look
 
-## The corners of a quad, leaned by [param slant] about [param baseline] for italic.
-static func _corners(at: Vector2, extent: Vector2, baseline: float, slant: float) -> PackedVector2Array:
-	var right := at.x + extent.x
-	var bottom := at.y + extent.y
-	var lean_top := (baseline - at.y) * slant
-	var lean_bottom := (baseline - bottom) * slant
-	return PackedVector2Array([Vector2(at.x + lean_top, at.y), Vector2(right + lean_top, at.y),
-			Vector2(right + lean_bottom, bottom), Vector2(at.x + lean_bottom, bottom)])
-
-## The atlas coordinates of a quad's corners. What the quad is rides in the whole part of u, which itself lies in 0..1.
-static func _coords(uv: Rect2, code: float) -> PackedVector2Array:
-	var lift := 2.0 * code
-	return PackedVector2Array([Vector2(uv.position.x + lift, uv.position.y), Vector2(uv.end.x + lift, uv.position.y),
-			Vector2(uv.end.x + lift, uv.end.y), Vector2(uv.position.x + lift, uv.end.y)])
-
-## Underline, strikethrough and the rectangle a link takes, under one letter.
+## Underline, strikethrough and the rectangle a link takes, under one letter. These sample no atlas, and their regions are in
+## 0..1 until _order gives them one.
 func _decorate(loose: Bucket, look: Look, pen: float, baseline: float, advance: float) -> void:
 	var thickness := maxf(look.size * 0.06, 1.0)
-	var solid := _code(KIND_SOLID, 0.0)
+	var solid := Rect2(2.0 * _code(KIND_SOLID, 0.0), 0.0, 1.0, 1.0)
 	if look.underline:
-		loose.points.append(_corners(Vector2(pen, baseline + look.size * 0.12), Vector2(advance, thickness), 0.0, 0.0))
-		loose.colors.append(look.faces)
-		loose.uvs.append(_coords(Rect2(0, 0, 1, 1), solid))
+		loose.rects.append(Rect2(pen, baseline + look.size * 0.12, advance, thickness))
+		loose.regions.append(solid)
+		loose.tints.append(look.face)
 	if look.strike:
-		loose.points.append(_corners(Vector2(pen, baseline - look.size * 0.26), Vector2(advance, thickness), 0.0, 0.0))
-		loose.colors.append(look.faces)
-		loose.uvs.append(_coords(Rect2(0, 0, 1, 1), solid))
+		loose.rects.append(Rect2(pen, baseline - look.size * 0.26, advance, thickness))
+		loose.regions.append(solid)
+		loose.tints.append(look.face)
 	if not look.link.is_empty():
 		var list: Array = _link_rects.get(look.link, [])
 		list.append(Rect2(pen, baseline - look.size * 0.8, advance, look.size * 1.1))
@@ -727,8 +777,8 @@ func _decorate(loose: Bucket, look: Look, pen: float, baseline: float, advance: 
 func _place_sprite(loose: Bucket, rect: Rect2, info: Dictionary, origin: Vector2) -> void:
 	if sprites == null or sprites.texture == null:
 		return
-	var atlas := sprites.texture.get_size()
-	if atlas.x <= 0.0 or atlas.y <= 0.0:
+	var sheet := sprites.texture.get_size()
+	if sheet.x <= 0.0 or sheet.y <= 0.0:
 		return
 	var region: Rect2 = info["region"]
 	var style: Dictionary = info["style"]
@@ -738,9 +788,10 @@ func _place_sprite(loose: Bucket, rect: Rect2, info: Dictionary, origin: Vector2
 		face.a *= style.get("alpha", 1.0)
 	else:
 		face.a = style.get("alpha", 1.0)
-	loose.points.append(_corners(rect.position + origin, rect.size, 0.0, 0.0))
-	loose.colors.append(PackedColorArray([face]))
-	loose.uvs.append(_coords(Rect2(region.position / atlas, region.size / atlas), _code(KIND_SPRITE, 0.0)))
+	loose.rects.append(Rect2(rect.position + origin, rect.size))
+	loose.regions.append(Rect2(region.position.x / sheet.x + 2.0 * _code(KIND_SPRITE, 0.0), region.position.y / sheet.y,
+			region.size.x / sheet.x, region.size.y / sheet.y))
+	loose.tints.append(face)
 
 ## Unicode lets a line end between any two Hangul syllables, as it does between Chinese characters, so on its own Godot breaks
 ## a Korean word in the middle. Korean is written with spaces between words and set in print with the word kept whole, so a
@@ -798,63 +849,86 @@ static func _code(kind: float, bold: float) -> float:
 
 ## Puts the quads in the order they are drawn. All shadows go under all letters, and quads that share an atlas go together,
 ## because a change of atlas starts a new draw call. Underlines and pictures sample nothing from the atlas, so they take the
-## one most letters use and go with them.
-func _order(buckets: Array[Bucket], loose: Bucket) -> void:
-	# Most texts are letters from one atlas with no shadow. Their quads are already in order, and the bucket's arrays are
-	# taken as they are
-	if buckets.size() == 1 and buckets[0].shadow_points.is_empty():
-		var only := buckets[0]
-		_last_atlas = only.texture
-		var spare_points := _points
-		var spare_colors := _colors
-		var spare_uvs := _uvs
-		_points = only.points
-		_colors = only.colors
-		_uvs = only.uvs
-		only.points = spare_points
-		only.colors = spare_colors
-		only.uvs = spare_uvs
-		_run_textures.append(only.texture)
-		_run_ends.append(_points.size())
-		_add_run(loose.points, loose.colors, loose.uvs, only.texture)
-		return
-	var fill := RID()
-	var most := -1
+## one most letters use and go with them. In a text of nothing else they take the atlas of its font, so it still shares a
+## draw call with other texts in that font.
+func _order(buckets: Array[Bucket], loose: Bucket, base_font: Font) -> void:
+	var fill: Bucket = null
 	for bucket in buckets:
-		if bucket.points.size() > most:
-			most = bucket.points.size()
-			fill = bucket.texture
-	if fill.is_valid():
-		_last_atlas = fill
-	else:
-		fill = _last_atlas
+		if fill == null or bucket.rects.size() > fill.rects.size():
+			fill = bucket
+	var fill_texture := RID()
+	var atlas := Vector2.ONE
+	if fill != null:
+		fill_texture = fill.texture
+		atlas = fill.atlas
+	elif not loose.rects.is_empty():
+		var letter := _any_letter(base_font)
+		if letter != null and letter.drawn == QUAD:
+			fill_texture = letter.texture
+			atlas = letter.atlas
+	# The regions of underlines and pictures, in 0..1 so far, become texels of the atlas they go with
+	if fill_texture.is_valid():
+		for i in loose.regions.size():
+			var region := loose.regions[i]
+			loose.regions[i] = Rect2(region.position * atlas, region.size * atlas)
+	# Most texts are letters from one atlas, upright, with no shadow. Their quads are already in order, and the bucket's
+	# arrays are taken as they are
+	if buckets.size() == 1 and fill.shadow_rects.is_empty() and not fill.leaned:
+		var spare_rects := _rects
+		var spare_regions := _regions
+		var spare_tints := _tints
+		_rects = fill.rects
+		_regions = fill.regions
+		_tints = fill.tints
+		fill.rects = spare_rects
+		fill.regions = spare_regions
+		fill.tints = spare_tints
+		_extend_run(_rects.size(), fill_texture, 0)
+		_add_run(loose.rects, loose.regions, loose.tints, loose.leans, false, fill_texture)
+		return
 	var order: Array[Bucket] = []
 	for bucket in buckets:
-		if bucket.texture == fill:
+		if bucket == fill:
 			order.push_front(bucket)
 		else:
 			order.append(bucket)
 	for bucket in order:
-		_add_run(bucket.shadow_points, bucket.shadow_colors, bucket.shadow_uvs, bucket.texture)
-	var loose_left := not loose.points.is_empty()
+		_add_run(bucket.shadow_rects, bucket.shadow_regions, bucket.shadow_tints, bucket.shadow_leans, bucket.leaned,
+				bucket.texture)
+	var loose_left := not loose.rects.is_empty()
 	for bucket in order:
-		_add_run(bucket.points, bucket.colors, bucket.uvs, bucket.texture)
-		if bucket.texture == fill and loose_left:
-			_add_run(loose.points, loose.colors, loose.uvs, fill)
+		_add_run(bucket.rects, bucket.regions, bucket.tints, bucket.leans, bucket.leaned, bucket.texture)
+		if bucket == fill and loose_left:
+			_add_run(loose.rects, loose.regions, loose.tints, loose.leans, false, fill_texture)
 			loose_left = false
 	if loose_left:
-		_add_run(loose.points, loose.colors, loose.uvs, fill)
+		_add_run(loose.rects, loose.regions, loose.tints, loose.leans, false, fill_texture)
 
-## Adds quads that draw from one atlas to what _draw hands the rendering server.
-func _add_run(points: Array[PackedVector2Array], colors: Array[PackedColorArray], uvs: Array[PackedVector2Array],
+## Adds quads that draw from one atlas to what _draw hands the rendering server, in runs that split where the lean changes.
+func _add_run(rects: Array[Rect2], regions: Array[Rect2], tints: PackedColorArray, leans: PackedInt32Array, leaned: bool,
 		texture: RID) -> void:
-	if points.is_empty():
+	if rects.is_empty():
 		return
-	_points.append_array(points)
-	_colors.append_array(colors)
-	_uvs.append_array(uvs)
-	if not _run_textures.is_empty() and _run_textures[_run_textures.size() - 1] == texture:
-		_run_ends[_run_ends.size() - 1] = _points.size()
+	var from := _rects.size()
+	_rects.append_array(rects)
+	_regions.append_array(regions)
+	_tints.append_array(tints)
+	if not leaned:
+		_extend_run(_rects.size(), texture, 0)
+		return
+	var lean := leans[0]
+	for i in range(1, leans.size()):
+		if leans[i] != lean:
+			_extend_run(from + i, texture, lean)
+			lean = leans[i]
+	_extend_run(_rects.size(), texture, lean)
+
+## Ends the last run at [param end] when it has this atlas and lean, or starts a new one.
+func _extend_run(end: int, texture: RID, lean: int) -> void:
+	var last := _run_ends.size() - 1
+	if last >= 0 and _run_textures[last] == texture and _run_leans[last] == lean:
+		_run_ends[last] = end
 	else:
-		_run_ends.append(_points.size())
+		_run_ends.append(end)
 		_run_textures.append(texture)
+		_run_leans.append(lean)

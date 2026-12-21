@@ -53,6 +53,7 @@ func _run_all() -> void:
 	await _test_bidi_and_wrapping()
 	await _test_korean_words_stay_whole()
 	await _test_sprites_and_links()
+	await _test_a_picture_alone()
 	await _test_style_sheet()
 	await _test_texts_batch()
 	await _test_many_letters_still_batch()
@@ -770,6 +771,45 @@ func _test_sprites_and_links() -> void:
 		_check("links: the link answers inside it", linked.link_at((rects[0] as Rect2).get_center()) == "burn")
 		_check("links: and nowhere else", linked.link_at(Vector2(2, 2)) == "")
 
+## Underlines and pictures sample nothing from the atlas, but go with one so they batch with the letters. A text of pictures
+## alone has no letters to take one from, and must not depend on the atlas of a font that something else frees.
+func _test_a_picture_alone() -> void:
+	_clear()
+	var gold := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	gold.fill(Color(1, 0.8, 0.1))
+	var sheet := MsdfSpriteSheet.new()
+	sheet.texture = ImageTexture.create_from_image(gold)
+	sheet.regions = {"coin": Rect2(0, 0, 16, 16)}
+	var other := _text("Letters in a font of their own", Vector2(40, 40), 40.0, Vector2(900, 80))
+	await _render()
+	var alone := _text("<sprite=coin>", Vector2(40, 140), 64.0, Vector2(300, 100))
+	alone.sprites = sheet
+	var before := _count_gold(await _render("picture_alone"))
+	_check("sprites: a picture draws with no letters beside it", before > 500, "gold=%d" % before)
+	_stage.remove_child(other)
+	other.free()
+	var after := _count_gold(await _render("picture_alone_other_font_freed"))
+	_check("sprites: and still does when the font of another text is freed", after == before, "gold=%d, was %d" % [after, before])
+	# It shares its call with letters in its own font, whichever font was drawn last
+	_clear()
+	var empty := await _calls()
+	var shared := _font("res://demo/fonts/Inter-Regular.otf")
+	for i in 6:
+		var node := _text("<sprite=coin>" if i % 2 == 0 else "Coin", Vector2(40, 40 + i * 60), 32.0, Vector2(300, 60))
+		node.font = shared
+		node.sprites = sheet
+	var calls := await _calls() - empty
+	_check("sprites: pictures alone and letters in one font draw in one call", calls <= 1, "%d calls" % calls)
+
+func _count_gold(img: Image) -> int:
+	var count := 0
+	for y in range(130, 250):
+		for x in range(30, 350):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.85 and c.g > 0.6 and c.g < 0.95 and c.b < 0.3:
+				count += 1
+	return count
+
 func _test_style_sheet() -> void:
 	_clear()
 	var style := MsdfStyle.new()
@@ -955,8 +995,7 @@ func _count_colour(img: Image, box: Rect2i, want: Color) -> int:
 ## The middle of the first quad, as laid out now.
 func _quad_middle(node: MsdfText) -> Vector2:
 	node.get_text_size()
-	var corners: PackedVector2Array = (node.get("_points") as Array)[0]
-	return (corners[0] + corners[2]) * 0.5
+	return ((node.get("_rects") as Array)[0] as Rect2).get_center()
 
 func _test_text_is_masked() -> void:
 	_clear()

@@ -6,9 +6,9 @@
 //   #define MSDF_SOFT_MASK                   only when the addon is there
 //   #include ".../msdf_text.gdshaderinc"
 //
-// Each letter is a four-point primitive, the same kind of draw command Godot batches for its own labels, so the letters of
-// many texts go in one draw call as long as the texts share a font and a material. What else a letter needs rides where
-// Godot carries it from one node to the next without breaking the batch:
+// Each letter is a textured rectangle, the same draw command Godot batches for its own labels, so the letters of many texts
+// go in one draw call as long as the texts share a font and a material. What else a letter needs rides where Godot
+// carries it from one node to the next without breaking the batch:
 //   COLOR     the colour of the face (of the shadow for a shadow quad), with the node's modulate
 //   UV        where the letter is in the atlas, plus twice a code for what the quad is: x = u + 2 * (kind + 5 * bold)
 //   msdf_shape, msdf_outline_color, msdf_shadow_blur

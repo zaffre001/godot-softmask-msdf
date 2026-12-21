@@ -61,7 +61,7 @@ func _time_one_text() -> void:
 	for _i in rounds:
 		node.call("_draw")
 	var t2 := Time.get_ticks_usec()
-	print("\nOne MsdfText of %d characters with a shadow, %d quads:" % [node.text.length(), (node.get("_points") as Array).size()])
+	print("\nOne MsdfText of %d characters with a shadow, %d quads:" % [node.text.length(), (node.get("_rects") as Array).size()])
 	print("  lay out: %.1f ms, hand to the rendering server: %.2f ms" % [
 			float(t1 - t0) / 1000.0 / rounds, float(t2 - t1) / 1000.0 / rounds])
 	_clear()
