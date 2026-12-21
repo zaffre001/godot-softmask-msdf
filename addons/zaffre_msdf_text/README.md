@@ -78,7 +78,18 @@ Anything else in angle brackets is shown as it is.
 | `pixel_range` | `16` | Width of the distance field in texels. Outlines, shadows and glows reach half of it |
 | `fallbacks` | `[]` | Fonts to take characters from that `source` lacks, set up the same way |
 
-`reach(font_size)` says how far an outline or glow can go at a given size, in pixels; `distance_range(font_size)` gives the whole range. Godot's own default range is 2 texels, which is enough for plain text and far too small for an outline, so this starts at 16.
+```gdscript
+font.reach(font_size)            # how far an outline, shadow blur or glow can go, in pixels
+font.distance_range(font_size)   # the whole range at that size
+font.edge_step(font_size)        # the smallest step the edge can take: reach * 2 / 255
+font.range_for(reach_px, size)   # the narrowest pixel_range that still reaches that far
+```
+
+Godot's own default range is 2 texels, which is enough for plain text and far too small for an outline, so this starts at 16.
+
+A glow starts at the outer edge of the outline, so `outline_width + glow_width` is what has to fit in the reach. An effect that asks for more is cut back to what the font carries, and the node warns once in the console.
+
+**A wide range costs edge smoothness.** The field is 8 bits deep, so the whole range is kept in 255 steps, and an edge fades over about one pixel. At `msdf_size` 64 an `O` at 110 px gets 92 greys along its edge at range 8, 48 at range 16 and 14 at range 40. Ask for the reach the effects need and no more, and give big plain text its own `MsdfFont` with a narrow range. Raising `msdf_size` is no way out: matching the old reach again puts the edge step back where it was.
 
 ## Limits
 

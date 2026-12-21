@@ -79,3 +79,17 @@ func reach(font_size: float) -> float:
 ## The whole distance range at this size, in pixels.
 func distance_range(font_size: float) -> float:
 	return float(pixel_range) * font_size / float(maxi(msdf_size, 1))
+
+## The smallest step the edge can take at this size, in pixels: the field is 8 bits deep, so the whole distance range is
+## stored in 255 steps. It is [method reach] times 2 / 255 however [member msdf_size] is set, because a wider range buys
+## reach and spends edge smoothness on it. Below about 0.1 the edge is smooth; at 0.25 the edge has only a few greys and
+## looks stepped. Give big plain text its own font with a narrow range.
+func edge_step(font_size: float) -> float:
+	return distance_range(font_size) / 255.0
+
+## The narrowest [member pixel_range] that still lets an effect reach this far at this size. Set it and no more: every texel
+## of range past what the effects use is edge smoothness given away.
+func range_for(reach_px: float, font_size: float) -> int:
+	if font_size <= 0.0:
+		return pixel_range
+	return clampi(int(ceil(2.0 * reach_px * float(msdf_size) / font_size)), 2, 64)

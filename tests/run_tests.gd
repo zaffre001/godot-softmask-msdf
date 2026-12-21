@@ -43,6 +43,8 @@ func _run_all() -> void:
 	await _test_liquid_glass()
 	await _test_text_is_crisp()
 	await _test_text_scales_without_blurring()
+	await _test_edge_keeps_its_greys()
+	await _test_glow_stays_inside_the_range()
 	await _test_text_outline_and_shadow()
 	await _test_rich_text()
 	await _test_bidi_and_wrapping()
@@ -87,6 +89,16 @@ func _ink(img: Image, box: Rect2i) -> int:
 			if _lit(img, x, y):
 				count += 1
 	return count
+
+## How many different part-lit levels appear in a box. A smoothly antialiased edge has many; a coarsely quantized one has few.
+func _greys(img: Image, box: Rect2i) -> int:
+	var seen: Dictionary = {}
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
+			var v := int(round(img.get_pixel(x, y).r * 255.0))
+			if v > 20 and v < 240:
+				seen[v] = true
+	return seen.size()
 
 func _font(path: String, pixel_range: int = 16) -> MsdfFont:
 	var f := MsdfFont.new()
@@ -371,6 +383,61 @@ func _test_text_scales_without_blurring() -> void:
 	_check("text: six times bigger still has a thin edge", part <= 8, "part=%d" % part)
 	_check("text: the small one is drawn too", _ink(img, Rect2i(40, 40, 120, 80)) > 20)
 	small.queue_free()
+
+## The distance field is 8 bits deep, so the whole range is stored in 255 steps: a range wide enough for a big glow leaves
+## only a few steps across the one pixel an edge fades over, and the edge goes stepped. Big plain text wants a narrow range.
+func _test_edge_keeps_its_greys() -> void:
+	var counts: Array[int] = []
+	for px_range in [8, 40]:
+		_clear()
+		var node := MsdfText.new()
+		node.font = _font("res://demo/fonts/LevelUp-Bold.ttf", px_range)
+		node.text = "O"
+		node.font_size = 110.0
+		node.position = Vector2(20, 20)
+		node.size = Vector2(220, 150)
+		node.autowrap = false
+		_stage.add_child(node)
+		var img := await _render("edge_range_%d" % px_range)
+		counts.append(_greys(img, Rect2i(20, 40, 80, 100)))
+	_check("text: a narrow range keeps the greys along an edge", counts[0] >= 24, str(counts))
+	_check("text: a wide range spends them on reach", counts[0] >= counts[1] * 2, str(counts))
+
+	var font := _font("res://demo/fonts/LevelUp-Bold.ttf", 16)
+	_check("font: the edge step is the reach, twice, over 255",
+			is_equal_approx(font.edge_step(110.0), font.reach(110.0) * 2.0 / 255.0), str(font.edge_step(110.0)))
+	var wanted := font.range_for(14.0, 86.0)
+	var sized := _font("res://demo/fonts/LevelUp-Bold.ttf", wanted)
+	_check("font: a range_for range reaches that far", sized.reach(86.0) >= 14.0,
+			"%d -> %.2f" % [wanted, sized.reach(86.0)])
+	var tighter := _font("res://demo/fonts/LevelUp-Bold.ttf", maxi(wanted - 1, 2))
+	_check("font: and asks for no more than it needs", tighter.reach(86.0) < 14.0,
+			"%d -> %.2f" % [wanted - 1, tighter.reach(86.0)])
+
+## A glow reaches from the outer edge of the outline, and the distance field is flat past its range: a glow that asks for
+## more than the font carries used to fill its whole quad with light instead of fading. It is cut to what is there.
+func _test_glow_stays_inside_the_range() -> void:
+	_clear()
+	var node := MsdfText.new()
+	node.font = _font("res://demo/fonts/LevelUp-Bold.ttf", 8)   # reach is 3.75 px at 60 px
+	node.text = "O"
+	node.font_size = 60.0
+	node.effect = MsdfText.Effect.AURORA
+	node.glow_width = 30.0                                      # eight times what the font can carry
+	node.outline_width = 4.0
+	node.position = Vector2(40, 40)
+	node.size = Vector2(160, 110)
+	node.autowrap = false
+	_stage.add_child(node)
+	var img := await _render("glow_past_the_range")
+	# A band that starts past where a 3.75 px glow can reach. Unclamped the light floods it
+	_check("text: a glow past the range stops where the field does", _ink(img, Rect2i(84, 55, 44, 60)) == 0,
+			"%d lit" % _ink(img, Rect2i(84, 55, 44, 60)))
+	var box := Rect2i(40, 40, 160, 110)
+	var lit := _ink(img, box)
+	_check("text: and it does not flood its quad", float(lit) / float(box.size.x * box.size.y) < 0.10,
+			"%d of %d lit" % [lit, box.size.x * box.size.y])
+	_check("text: and the letter is still drawn", _lit(img, 70, 95), str(img.get_pixel(70, 95)))
 
 func _test_text_outline_and_shadow() -> void:
 	_clear()

@@ -15,7 +15,10 @@ var _star: ImageTexture
 var _scenery: ImageTexture
 var _icons: MsdfSpriteSheet
 var _ui: MsdfFont
+# Plain big text: a narrow distance range, so the edge keeps its greys
 var _title: MsdfFont
+# The same face for outlines, shadows and glows: a range wide enough for them, and a slightly rougher edge for it
+var _display: MsdfFont
 var _arabic: MsdfFont
 var _thai: MsdfFont
 
@@ -24,10 +27,15 @@ func _ready() -> void:
 	_star = Pictures.star()
 	_scenery = Pictures.scenery()
 	_icons = Pictures.icons()
-	_ui = _font("res://demo/fonts/Inter-Regular.otf", 16)
-	_title = _font("res://demo/fonts/LevelUp-Bold.ttf", 40)
-	_arabic = _font("res://demo/fonts/NotoSansArabic-Regular.ttf", 16)
-	_thai = _font("res://demo/fonts/NotoSansThai-Regular.ttf", 16)
+	# Nothing on these pages puts an outline or a glow on the body face, so the range is set by the smallest size drawn
+	# (10 px): it only has to cover the one pixel the edge fades over. Every texel past that is edge smoothness given away.
+	_ui = _font("res://demo/fonts/Inter-Regular.otf", 10)
+	_title = _font("res://demo/fonts/LevelUp-Bold.ttf", 8)
+	# The widest ask on these pages is an outline of 5 and a glow of 8 at 58 px, and a glow reaches from the outer edge of
+	# the outline: 13 px of reach, which is range 29 at this msdf_size. Rounded up to 30 for the bold growth.
+	_display = _font("res://demo/fonts/LevelUp-Bold.ttf", 30)
+	_arabic = _font("res://demo/fonts/NotoSansArabic-Regular.ttf", 10)
+	_thai = _font("res://demo/fonts/NotoSansThai-Regular.ttf", 10)
 	_ui.fallbacks = [load("res://demo/fonts/NotoSansThai-Regular.ttf")]
 
 	var side := VBoxContainer.new()
@@ -315,7 +323,7 @@ func _page_msdf_text() -> void:
 	_label("MSDF Text at 16 px, scaled eight times, and Godot's own Label the same way", Vector2(0, 590), 16.0)
 
 	var outlined := MsdfText.new()
-	outlined.font = _title
+	outlined.font = _display
 	outlined.text = "Outline"
 	outlined.font_size = 78.0
 	outlined.outline_width = 7.0
@@ -326,7 +334,7 @@ func _page_msdf_text() -> void:
 	_body.add_child(outlined)
 
 	var shadowed := MsdfText.new()
-	shadowed.font = _title
+	shadowed.font = _display
 	shadowed.text = "Shadow"
 	shadowed.font_size = 78.0
 	shadowed.shadow_color = Color(0.95, 0.25, 0.45, 0.95)
@@ -338,7 +346,7 @@ func _page_msdf_text() -> void:
 	_body.add_child(shadowed)
 
 	var turned := MsdfText.new()
-	turned.font = _title
+	turned.font = _display
 	turned.text = "Turned"
 	turned.font_size = 70.0
 	turned.outline_width = 5.0
@@ -449,7 +457,7 @@ func _page_effects() -> void:
 	var y := 0.0
 	for row: Dictionary in rows:
 		var node := MsdfText.new()
-		node.font = _title
+		node.font = _display
 		node.text = row["text"]
 		node.font_size = 86.0
 		node.effect = row["effect"]
@@ -463,7 +471,7 @@ func _page_effects() -> void:
 		y += 128.0
 
 	var with_outline := MsdfText.new()
-	with_outline.font = _title
+	with_outline.font = _display
 	with_outline.text = "and still outlined"
 	with_outline.font_size = 58.0
 	with_outline.effect = MsdfText.Effect.AURORA

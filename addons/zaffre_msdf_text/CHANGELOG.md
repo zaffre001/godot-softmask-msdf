@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- A glow is cut to what the distance field carries. A glow starts at the outer edge of the outline, and past the range the
+  field is flat, so one that asked for more used to fill its whole quad with flat light instead of fading.
+- `MsdfText` warns in the console, once per set of numbers, when an outline, shadow or glow asks to go further than the
+  font can carry, and names the `pixel_range` that would cover it.
+- `MsdfFont.edge_step(font_size)` and `MsdfFont.range_for(reach_px, font_size)`, so the trade between how far an effect
+  reaches and how smooth an edge is can be read off rather than guessed at.
+
 ## 0.1.0
 
 First release, ported from [unity-softmask-msdf](https://github.com/zaffre001/unity-softmask-msdf).

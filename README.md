@@ -138,6 +138,27 @@ add_child(text)
 - Outlines, shadows and glows reach at most half of the distance range. `font.reach(font_size)` says how far that is in pixels at a given size; widen `pixel_range` for more.
 - Godot's own default distance range is 2 texels, which is enough for plain text and far too small for an outline, so `MsdfFont` starts at 16.
 
+### The distance range
+
+`pixel_range` is the one setting worth thinking about. It is the width of the distance field in texels, and it buys two things that pull against each other.
+
+- **Reach.** An outline, a shadow blur or a glow goes at most `font.reach(font_size)` pixels, which is `font_size × pixel_range / 2 / msdf_size`. A glow starts at the outer edge of the outline, so the two add up. Past the reach an effect is cut back to what the font carries, and the node says so in the console.
+- **Edge smoothness.** The field is 8 bits deep, so the whole range is kept in 255 steps. One step moves the edge by `font.edge_step(font_size)` pixels, which is `reach × 2 / 255` whatever `msdf_size` is. An edge fades over about one pixel, so that number is how many greys the edge gets to fade through.
+
+Measured on an `O` at 110 px, `msdf_size` 64, counting the part-lit levels along its left side:
+
+| `pixel_range` | reach | edge step | greys along the edge |
+|---|---|---|---|
+| 8 | 6.9 px | 0.054 px | 92 |
+| 16 (the default) | 13.8 px | 0.108 px | 48 |
+| 40 | 34.4 px | 0.27 px | 14 |
+
+So **ask for the reach the effects need and no more.** Plain titles on one `MsdfFont` at range 8 and a glowing headline on a second one at range 24, both pointing at the same ttf, costs one more atlas and keeps every edge smooth; one wide range shared by both makes the plain titles stepped for nothing. `font.range_for(reach_px, font_size)` works out the narrowest range that still reaches that far.
+
+The floor comes from the other side: the range has to cover the pixel the edge fades over, so keep `pixel_range` at or above `msdf_size / the smallest size you draw at`. At `msdf_size` 64, range 8 is good down to 8 px.
+
+`msdf_size` is no way out — doubling it halves the reach at the same range, and widening the range to get the reach back puts the edge step exactly where it was. Raise it when small busy letters lose their shape, not for smoother edges.
+
 ### Rich text
 
 ![Bold, italic, underlined and struck text, colours, two sizes in one line, inline coins and gems, a heart that takes the colour of the text, two links, an unknown tag shown as it is, and a number from a style sheet](docs/rich-text.png)
@@ -213,7 +234,7 @@ Aurora has green, blue and violet bands that drift slowly. Hologram looks like a
 ## Test environment
 
 - Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
-- 60 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass, text crispness at 1x and 6x, outlines, shadows, rich text, bidirectional text, wrapping, inline pictures, links, style sheets, one mesh per atlas, and text cut by a mask.
+- 68 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass, text crispness at 1x and 6x, outlines, shadows, rich text, bidirectional text, wrapping, inline pictures, links, style sheets, one mesh per atlas, text cut by a mask, and how many greys an edge keeps at a given distance range.
 - The six demo pages come out the same on the three. Away from the animated light effects, no pixel differs by more than 13 of 255 on any channel, and none by more than 24. The light effects follow the clock, so two runs on one renderer already differ by more than that.
 - The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.

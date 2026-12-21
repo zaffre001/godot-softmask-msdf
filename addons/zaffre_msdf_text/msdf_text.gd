@@ -166,6 +166,8 @@ static var effect_time: float = 0.0
 static var _live: Array[MsdfText] = []
 
 var _dirty := true
+## The last set of numbers warned about, so one text does not warn on every build.
+var _warned := ""
 var _meshes: Array[ArrayMesh] = []
 var _textures: Array[RID] = []
 var _text_size := Vector2.ZERO
@@ -242,12 +244,44 @@ func link_at(point: Vector2) -> String:
 				return id
 	return ""
 
+# --- how far the effects can reach --------------------------------------------------------------------------------------
+
+## The glow as it is drawn. It starts where the outline ends, and like the outline and the shadow it cannot go past the
+## distance range of the font: past that the field is flat, and a glow that asks for more fills its whole quad instead of
+## fading. So it is cut to what is left, and [method _report_reach] says so once.
+func _drawn_glow() -> float:
+	if font == null or glow_width <= 0.0:
+		return glow_width
+	return minf(glow_width, maxf(font.reach(font_size) - outline_width - 0.01, 0.0))
+
+## Warns when an effect asks to go further than the font can, once per set of numbers rather than once per build.
+func _report_reach() -> void:
+	if font == null:
+		_warned = ""
+		return
+	var reach := font.reach(font_size)
+	var asked := outline_width
+	if effect != Effect.NONE and glow_width > 0.0:
+		asked = maxf(asked, outline_width + glow_width)
+	if shadow_color.a > 0.0:
+		asked = maxf(asked, shadow_spread + shadow_blur)
+	if asked <= reach:
+		_warned = ""
+		return
+	var key := "%.2f|%.2f|%.2f" % [asked, reach, font_size]
+	if key == _warned:
+		return
+	_warned = key
+	push_warning(("MsdfText \"%s\": the effects reach %.1f px but the font only carries %.1f px at this size. " +
+			"Raise MsdfFont.pixel_range to %d, or narrow the effect.") %
+			[name, asked, reach, font.range_for(asked, font_size)])
+
 # --- building ----------------------------------------------------------------------------------------------------------
 
 func _sync_material() -> void:
 	var wanted := Materials.get_material(
 			sprites.texture if sprites != null else null,
-			int(effect), glow_width, glow_strength)
+			int(effect), _drawn_glow(), glow_strength)
 	if _material == wanted:
 		return
 	_material = wanted
@@ -266,6 +300,7 @@ func _tell_parents() -> void:
 
 func _build() -> void:
 	_dirty = false
+	_report_reach()
 	for mesh in _meshes:
 		mesh.clear_surfaces()
 	_meshes.clear()

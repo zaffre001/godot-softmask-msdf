@@ -21,9 +21,21 @@ font.reach(font_size)           # how far an outline, shadow blur or glow can go
 font.distance_range(font_size)  # the whole range at that size, in pixels
 ```
 
-**The width limit.** `reach(font_size) == font_size * pixel_range / 2 / msdf_size`. With the defaults a 40 px text gets 5 px. Past it the effect is cut off silently: an outline looks clipped or square, a glow stops dead. To fix it raise `pixel_range` to at least `ceil(width * 2 * msdf_size / font_size)`; it goes to 64.
+**The width limit.** `reach(font_size) == font_size * pixel_range / 2 / msdf_size`. With the defaults a 40 px text gets 5 px. Past it the effect is cut off silently: an outline looks clipped or square, a glow stops dead. `range_for(width, font_size)` gives the narrowest range that reaches that far; it goes to 64.
 
-Godot's own default distance range is 2 texels. That is enough for plain text and far too small for an outline, which is why this starts at 16. A wider range costs atlas space, so give titles their own `MsdfFont` rather than widening the body font.
+A glow starts at the outer edge of the outline, so `outline_width + glow_width` is what has to fit. An effect that asks for more is cut back to what the font carries and the node warns once; before that was so, a glow past the range filled its whole quad with flat light.
+
+**What a wide range costs.** The field is 8 bits deep, so the whole range is kept in 255 steps, and an edge fades over about one pixel. `edge_step(font_size)` is how far one step moves the edge, and it is `reach * 2 / 255` whatever `msdf_size` is. Measured on an `O` at 110 px with `msdf_size` 64, counting part-lit levels along its left side:
+
+| `pixel_range` | reach | edge step | greys along the edge |
+|---|---|---|---|
+| 8 | 6.9 px | 0.054 px | 92 |
+| 16 (the default) | 13.8 px | 0.108 px | 48 |
+| 40 | 34.4 px | 0.27 px | 14 |
+
+So set the range to the reach the effects need and no further, and give big plain text its own `MsdfFont` at a narrow range — two resources on one ttf cost one more atlas and keep every edge smooth. The floor is `msdf_size / the smallest size drawn`, so the range still covers the pixel the edge fades over; at `msdf_size` 64, range 8 is good down to 8 px.
+
+Godot's own default distance range is 2 texels. That is enough for plain text and far too small for an outline, which is why this starts at 16. `msdf_size` is no way out of the trade: doubling it halves the reach at the same range, and widening the range to get the reach back puts the edge step exactly where it was. Raise it when small busy letters lose their shape.
 
 One `MsdfFont` is one atlas, shared across every size it is drawn at. Two `MsdfText` nodes at 16 px and 96 px with the same font still draw in one call.
 

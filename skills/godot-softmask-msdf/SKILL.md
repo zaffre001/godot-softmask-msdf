@@ -78,9 +78,13 @@ add_child(text)
 
 There is **no bake step**: Godot makes the MSDF atlas on demand for the characters that are used, and one atlas serves every size.
 
-**The width limit.** An outline, a shadow blur and a glow reach at most `font_size × pixel_range / 2 / msdf_size` pixels. `font.reach(font_size)` returns that number. With the defaults (`pixel_range` 16, `msdf_size` 64) a 40 px text gets 5 px. Beyond it the effect is cut off silently: the outline looks clipped or square.
+**`pixel_range` is the setting to get right, and it cuts both ways.**
 
-To fix it, raise `pixel_range` to at least `ceil(width × 2 × msdf_size / font_size)`. It goes to 64. Beyond that, use a larger font size or a narrower effect.
+*Reach.* An outline, a shadow blur and a glow go at most `font.reach(font_size)` pixels, which is `font_size × pixel_range / 2 / msdf_size`. A glow starts at the outer edge of the outline, so `outline_width + glow_width` is what has to fit. With the defaults (16, 64) a 40 px text gets 5 px. Past it the effect is cut back to what the font carries and the node warns once in the console; the outline looks clipped or square. `font.range_for(width, font_size)` gives the narrowest range that reaches that far; it goes to 64.
+
+*Edge smoothness.* The field is 8 bits deep, so the whole range is kept in 255 steps, and an edge fades over about one pixel. `font.edge_step(font_size)` is how far one step moves the edge — always `reach × 2 / 255`. At `msdf_size` 64 an `O` at 110 px gets 92 greys along its edge at range 8, 48 at range 16 and 14 at range 40. At range 40 it looks stepped.
+
+So **never raise `pixel_range` past what the effects on that font actually need**, and when a project has both big plain titles and a glowing headline, give them two `MsdfFont` resources on the same ttf rather than one wide range. The floor is `msdf_size / the smallest size drawn`, so the range still covers the pixel the edge fades over. Raising `msdf_size` is no way out: matching the old reach again puts the edge step back where it was. Raise it only when small busy letters lose their shape.
 
 ## Things that commonly go wrong
 
@@ -90,6 +94,7 @@ To fix it, raise `pixel_range` to at least `ceil(width × 2 × msdf_size / font_
 - **A half transparent edge shows what is behind it.** Each item is cut on its own, so items that overlap under a blurred edge show through each other.
 - **An outline or glow looks clipped or square.** It is past `font.reach(font_size)`. Raise `pixel_range`.
 - **Letters look soft at small sizes.** Raise `msdf_size` so a small busy letter keeps more of its shape, or use a bitmap-hinted font for body text.
+- **Edges look stepped on big text, with only a few greys in them.** `pixel_range` is wider than that font's effects need. Check `font.edge_step(font_size)`: under about 0.1 px is smooth, 0.25 px is visibly stepped.
 - **Tags appear in player-typed text.** Set `rich_text = false`.
 - **Effects freeze while the tree is paused.** Set `MsdfText.effect_time` every frame to keep them moving.
 - **A style sheet edit does not show.** Call `MsdfText.refresh_all()` after changing a shared `MsdfStyleSheet` or `MsdfSpriteSheet` while texts are on screen.
