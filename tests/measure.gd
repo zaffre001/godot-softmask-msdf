@@ -32,7 +32,39 @@ func _ready() -> void:
 	for kind in ["clip_contents", "clip_children", "SoftMask", "SoftMask with a blurred edge"]:
 		var calls := await _twelve_panels(kind)
 		print("  12 cut panels, each a rectangle and a label, %s: %d" % [kind, calls - empty])
+	await _time_one_text()
 	get_tree().quit()
+
+## CPU time to lay a long text out and to hand its letters to the rendering server, which happens again whenever it redraws
+## (on a change, not every frame).
+func _time_one_text() -> void:
+	_clear()
+	var font := MsdfFont.new()
+	font.source = _fresh_font(false)
+	var node := MsdfText.new()
+	node.font = font
+	node.font_size = 18.0
+	node.size = Vector2(1200, 700)
+	node.shadow_color = Color(0, 0, 0, 0.5)
+	var words := PackedStringArray()
+	for i in 400:
+		words.append("glyph%d" % i)
+	node.text = " ".join(words)
+	_stage.add_child(node)
+	await _frames(2)
+	var rounds := 10
+	var t0 := Time.get_ticks_usec()
+	for _i in rounds:
+		node.call("_build")
+	var t1 := Time.get_ticks_usec()
+	# each round adds the letters to the node once more; the node is thrown away below
+	for _i in rounds:
+		node.call("_draw")
+	var t2 := Time.get_ticks_usec()
+	print("\nOne MsdfText of %d characters with a shadow, %d quads:" % [node.text.length(), (node.get("_points") as Array).size()])
+	print("  lay out: %.1f ms, hand to the rendering server: %.2f ms" % [
+			float(t1 - t0) / 1000.0 / rounds, float(t2 - t1) / 1000.0 / rounds])
+	_clear()
 
 ## A font file of its own, so no cache is shared with another measurement.
 func _fresh_font(godot_msdf: bool) -> FontFile:

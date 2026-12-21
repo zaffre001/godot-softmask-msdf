@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.4
+
+- Texts batch. Each letter is now a four-point primitive, the draw command Godot batches across nodes for its own labels,
+  where it used to be part of one mesh per text, which Godot never batches. Forty texts in one font take one draw call
+  instead of forty, on all three renderers, and still one when their outlines and shadows differ: the outline and the
+  shadow of a text are instance uniforms, set on the rendering server so they are not saved in the scene. What a quad is
+  and whether it is bold ride in the whole part of its atlas coordinate, and the size a letter is drawn at is read off
+  the quad in the shader. Texts still split where their material, atlas or clip differs.
+- Changing `outline_width`, `outline_color`, `shadow_spread` or `shadow_blur` no longer lays the text out again, so they
+  can be animated every frame.
+- `modulate` fades the outline too. The outline's alpha was baked when the text was built, so a text faded with
+  `modulate` kept its outline at full strength.
+- Building a text no longer makes a mesh. A redraw now hands each letter to the rendering server instead: 1.2 ms for
+  3,500 characters with a shadow on the test machine, on a change and not every frame.
+
 ## 0.1.3
 
 - Corners stay square when a letter is enlarged. The face of a letter now comes from the three colour channels alone, as

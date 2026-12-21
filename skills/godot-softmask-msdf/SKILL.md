@@ -1,6 +1,6 @@
 ---
 name: godot-softmask-msdf
-description: Use the Godot 4 addons zaffre_soft_mask and zaffre_msdf_text. Soft masks cut Control nodes to rounded rectangles, pills, circles, ellipses, holes or picture shapes with smooth or blurred edges, and draw liquid glass panels. MSDF Text draws sharp text at any size, with outlines, shadows, animated glows, rich text, inline sprites, clickable links and style sheets, in one draw call per text. Use this skill whenever a Godot project uses SoftMask, LiquidGlass, MsdfText, MsdfFont, MsdfSpriteSheet or MsdfStyleSheet, or has addons/zaffre_soft_mask or addons/zaffre_msdf_text. Also use it when the user wants these addons, or wants rounded or soft-edged UI masks, faded scroll edges, a spotlight cutout, frosted or liquid glass UI, crisp scalable UI text, or text that a soft mask can cut, even if they do not name the addons.
+description: Use the Godot 4 addons zaffre_soft_mask and zaffre_msdf_text. Soft masks cut Control nodes to rounded rectangles, pills, circles, ellipses, holes or picture shapes with smooth or blurred edges, and draw liquid glass panels. MSDF Text draws sharp text at any size, with outlines, shadows, animated glows, rich text, inline sprites, clickable links and style sheets, with many texts batched into one draw call. Use this skill whenever a Godot project uses SoftMask, LiquidGlass, MsdfText, MsdfFont, MsdfSpriteSheet or MsdfStyleSheet, or has addons/zaffre_soft_mask or addons/zaffre_msdf_text. Also use it when the user wants these addons, or wants rounded or soft-edged UI masks, faded scroll edges, a spotlight cutout, frosted or liquid glass UI, crisp scalable UI text, or text that a soft mask can cut, even if they do not name the addons.
 ---
 
 # Soft Mask and MSDF Text for Godot
@@ -30,7 +30,7 @@ Read the reference that fits the task before writing code:
 
 **SoftMask instead of a `SubViewport` mask** when the content must stay in the same draw calls and keep its own input handling. A soft mask adds no viewport (only a blurred *picture* mask bakes a small one, once).
 
-**MsdfText instead of `Label` or `RichTextLabel`** when text is scaled up or animated in size, when many styles (outlines, shadows, glows) in one text should share one material and one draw call, or when text must be cut by a soft mask. Many separate plain labels batch better as `Label`s: Godot draws them in one call, and each MsdfText is a call of its own.
+**MsdfText instead of `Label` or `RichTextLabel`** when text is scaled up or animated in size, when many texts with different outlines and shadows should share one draw call (40 outlined `Label`s take 80 calls, 40 MsdfTexts in one `MsdfFont` take 1), or when text must be cut by a soft mask. Share one `MsdfFont` resource between texts that should batch.
 
 **Keep `Label` / `RichTextLabel`** where the task needs what `MsdfText` lacks:
 - `LineEdit` / `TextEdit` behaviour, auto-sizing (`autowrap` + `fit_content`), ellipsis or page overflow

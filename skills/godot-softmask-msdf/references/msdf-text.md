@@ -2,7 +2,7 @@
 
 `addons/zaffre_msdf_text`, Godot 4.8 or newer. `MsdfText` is a `@tool` script, so it draws in the editor.
 
-Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. This addon turns the result into one `ArrayMesh` per atlas texture and draws it with `RenderingServer.canvas_item_add_mesh`. There is no font to bake and no step to re-run when the text changes.
+Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. This addon turns the result into one four-point primitive per letter (`RenderingServer.canvas_item_add_primitive`), the command Godot batches across nodes as it does for `Label`. There is no font to bake and no step to re-run when the text changes.
 
 ## MsdfFont
 
@@ -37,7 +37,9 @@ So set the range to the reach the effects need and no further, and give big plai
 
 Godot imports a font at a distance range of 8 texels and `msdf_size` 48, which reaches 4 px at 48 px. That is enough for plain text and narrow for an outline, which is why this starts at 16. `msdf_size` is no way out of the trade: doubling it halves the reach at the same range, and widening the range to get the reach back puts the edge step exactly where it was. Raise it when small busy letters lose their shape.
 
-One `MsdfFont` is one atlas, shared across every size it is drawn at. Each `MsdfText` node is one mesh and one draw call, however many styles it mixes; Godot does not batch meshes, so two nodes are two calls, where two plain `Label`s batch into one. For a screen of many separate plain labels, `Label` costs fewer calls.
+One `MsdfFont` is one atlas, shared across every size it is drawn at, and two `MsdfFont`s over one file are two atlases. Texts next to each other in the tree share one draw call when they use the same `MsdfFont` resource, the same material (sprite sheet, effect, glow width, glow strength) and the same clip or soft mask; outline, shadow, colour, size, bold and italic may differ. 40 such texts in 10 outline styles take 1 call on every renderer, where 40 outlined `Label`s take 80. Anything drawn between them, such as a style box, starts a new call.
+
+The outline and shadow of a text are instance uniforms (`msdf_shape`, `msdf_outline_color`, `msdf_shadow_blur`), set on the rendering server so they are not saved in scenes. The inspector still lists them under Instance Shader Parameters; each build writes them from `outline_width`, `outline_color`, `shadow_spread` and `shadow_blur`, so set those instead. Changing those four lays nothing out again, so they can be animated every frame. Godot gives each node with instance uniforms 16 of the 65,536 slots of `rendering/limits/global_shader_variables/buffer_size`: about 4,000 texts at once by default.
 
 ## MsdfText
 
@@ -75,7 +77,7 @@ MsdfText.refresh_all()       # build every text again
 MsdfText.effect_time         # static float; set it every frame to keep the light moving while paused
 ```
 
-Shadow quads are put in the mesh before the face quads, so a shadow never falls over a letter of the same text.
+Shadow quads are drawn before the face quads, so a shadow never falls over a letter of the same text. `modulate` fades the face, the outline and the shadow alike.
 
 ## Rich text
 

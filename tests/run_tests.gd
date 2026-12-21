@@ -54,7 +54,9 @@ func _run_all() -> void:
 	await _test_korean_words_stay_whole()
 	await _test_sprites_and_links()
 	await _test_style_sheet()
-	await _test_one_draw_call_per_atlas()
+	await _test_texts_batch()
+	await _test_modulate_fades_everything()
+	await _test_outline_changes_without_layout()
 	await _test_text_is_masked()
 
 # --- the harness ---------------------------------------------------------------------------------------------------------
@@ -775,16 +777,92 @@ func _test_style_sheet() -> void:
 			node.get_text_size().distance_to(same.get_text_size()) < 1.0,
 			"%s vs %s" % [str(node.get_text_size()), str(same.get_text_size())])
 
-func _test_one_draw_call_per_atlas() -> void:
-	_clear()
-	var node := _text("", Vector2(40, 40), 48.0, Vector2(1000, 200))
-	node.text = "<color=#ff0000>a</color><b>b</b><size=20>c</size><i>d</i><u>e</u>"
-	node.outline_width = 3.0
-	node.shadow_color = Color(0, 0, 0, 1)
+## Draw calls in the last frame, with what is on the stage now.
+func _calls() -> int:
 	await _render()
-	var meshes: int = node.get("_meshes").size()
-	_check("text: every style in one font goes in one mesh", meshes <= 2,
-			"%d meshes (one for the letters, one for the underline)" % meshes)
+	await RenderingServer.frame_post_draw
+	return RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+
+func _test_texts_batch() -> void:
+	_clear()
+	var empty := await _calls()
+	var shared := _font("res://demo/fonts/Inter-Regular.otf")
+	for i in 40:
+		var node := MsdfText.new()
+		node.font = shared
+		node.text = "<color=#ff0000>a</color><b>b</b><size=20>c</size><i>d</i><u>e</u> %d" % i
+		node.font_size = 24.0 + float(i % 3) * 8.0
+		node.position = Vector2(20 + (i % 4) * 310, 20 + (i / 4) * 66)
+		node.size = Vector2(300, 60)
+		node.autowrap = false
+		node.outline_width = float(i % 10) * 0.3
+		node.outline_color = Color.from_hsv(float(i) / 40.0, 1.0, 1.0)
+		node.shadow_color = Color(0, 0, 0, 1) if i % 2 == 0 else Color(0, 0, 0, 0)
+		node.shadow_offset = Vector2(2, 2)
+		_stage.add_child(node)
+	var calls := await _calls() - empty
+	_check("text: 40 texts in one font, in 10 outline styles, draw in one call", calls <= 1, "%d calls" % calls)
+
+func _test_modulate_fades_everything() -> void:
+	_clear()
+	# one letter, so no two outlines overlap
+	var node := _text("H", Vector2(40, 40), 120.0, Vector2(600, 200))
+	node.outline_width = 8.0
+	node.outline_color = Color(1, 0, 0)
+	node.shadow_color = Color(0, 0, 1)
+	node.shadow_offset = Vector2(30, 30)
+	node.modulate = Color(1, 1, 1, 0.4)
+	var img := await _render()
+	# Where only the outline or only the shadow is drawn, on black, at 0.4 nothing comes out much brighter than 0.4. (Where
+	# layers overlap they add up, as they do in a Label: at the face's own edge the outline shows through. Godot skips a
+	# node at 0 altogether, so that would prove nothing.)
+	var faint_red := 0
+	var bright_red := 0
+	var faint_blue := 0
+	var bright_blue := 0
+	for y in range(30, 300):
+		for x in range(30, 700):
+			var c := img.get_pixel(x, y)
+			if c.g < 0.1 and c.b < 0.1:
+				if c.r > 0.55:
+					bright_red += 1
+				elif c.r > 0.3:
+					faint_red += 1
+			if c.r < 0.1 and c.g < 0.1:
+				if c.b > 0.55:
+					bright_blue += 1
+				elif c.b > 0.3:
+					faint_blue += 1
+	_check("text: modulate fades the outline with the face", bright_red == 0 and faint_red > 100,
+			"full=%d faded=%d" % [bright_red, faint_red])
+	_check("text: and the shadow", bright_blue == 0 and faint_blue > 100, "full=%d faded=%d" % [bright_blue, faint_blue])
+
+func _test_outline_changes_without_layout() -> void:
+	_clear()
+	var node := _text("H", Vector2(40, 40), 160.0, Vector2(300, 240))
+	node.outline_width = 8.0
+	node.outline_color = Color(1, 0, 0)
+	await _render()
+	node.outline_color = Color(0, 1, 0)
+	node.outline_width = 10.0
+	var laid_out_again: bool = node.get("_dirty")
+	var img := await _render()
+	var green := 0
+	var red := 0
+	for y in range(40, 260):
+		for x in range(40, 320):
+			var c := img.get_pixel(x, y)
+			if c.g > 0.6 and c.r < 0.3 and c.b < 0.3:
+				green += 1
+			elif c.r > 0.6 and c.g < 0.3 and c.b < 0.3:
+				red += 1
+	var saved := []
+	for prop in node.get_property_list():
+		if str(prop["name"]).begins_with("instance_shader_parameters/") and int(prop["usage"]) & PROPERTY_USAGE_STORAGE:
+			saved.append(prop["name"])
+	_check("text: its instance uniforms are not saved in the scene", saved.is_empty(), str(saved))
+	_check("text: a new outline colour and width show without laying the text out again",
+			not laid_out_again and green > 100 and red == 0, "laid out again=%s green=%d red=%d" % [laid_out_again, green, red])
 
 func _test_text_is_masked() -> void:
 	_clear()
@@ -799,6 +877,8 @@ func _test_text_is_masked() -> void:
 	inside.font_size = 60.0
 	inside.autowrap = false
 	inside.size = Vector2(800, 120)
+	inside.outline_width = 4.0
+	inside.outline_color = Color(1, 0, 0)
 	mask.add_child(inside)
 	var free := _text("WWWWWWWW", Vector2(40, 200), 60.0, Vector2(800, 120))
 	var img := await _render("text_masked")
@@ -808,6 +888,13 @@ func _test_text_is_masked() -> void:
 	_check("mask + text: a soft mask cuts the text", past_masked == 0 and past_free > 50,
 			"masked=%d free=%d" % [past_masked, past_free])
 	_check("mask + text: what is inside the mask is still drawn", _ink(img, Rect2i(40, 40, 240, 120)) > 50)
+	var red := 0
+	for y in range(40, 160):
+		for x in range(40, 280):
+			var c := img.get_pixel(x, y)
+			if c.r > 0.6 and c.g < 0.3 and c.b < 0.3:
+				red += 1
+	_check("mask + text: the text keeps its outline under the mask", red > 100, "red=%d" % red)
 	_check("mask + text: the text got the mask's material",
 			inside.material != null and inside.material.has_meta("zf_soft_mask"))
 	_check("mask + text: a text outside any mask keeps its plain one",

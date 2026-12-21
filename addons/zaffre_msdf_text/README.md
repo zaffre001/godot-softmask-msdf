@@ -1,6 +1,6 @@
 # MSDF Text
 
-Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links — in one draw call per text and atlas. Godot batches separate `Label`s into one call, but not separate MSDF Texts: each is a mesh, and a call of its own.
+Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links. Texts in one font batch into one draw call, as Godot's own `Label`s do, even when their outlines and shadows differ.
 
 Godot 4.8 or newer. Copy this folder into your project's `addons`, then turn **MSDF Text** on in **Project > Project Settings > Plugins**.
 

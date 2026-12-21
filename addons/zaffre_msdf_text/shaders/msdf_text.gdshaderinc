@@ -6,13 +6,15 @@
 //   #define MSDF_SOFT_MASK                   only when the addon is there
 //   #include ".../msdf_text.gdshaderinc"
 //
-// Everything a letter needs beside its colour rides in the mesh, so letters in one font with different outlines, sizes and
-// shadows all draw in one call.
-//   COLOR     the colour of the face (of the shadow for a shadow quad)
-//   UV        where the letter is in the atlas
-//   CUSTOM0   x distance range in local pixels, y how far the outline reaches (the spread for a shadow), z what the quad is,
-//             w how much bold grows the letter (the blur for a shadow)
-//   CUSTOM1   the colour of the outline
+// Each letter is a four-point primitive, the same kind of draw command Godot batches for its own labels, so the letters of
+// many texts go in one draw call as long as the texts share a font and a material. What else a letter needs rides where
+// Godot carries it from one node to the next without breaking the batch:
+//   COLOR     the colour of the face (of the shadow for a shadow quad), with the node's modulate
+//   UV        where the letter is in the atlas, plus twice a code for what the quad is: x = u + 2 * (kind + 5 * bold)
+//   msdf_shape, msdf_outline_color, msdf_shadow_blur
+//             instance uniforms, one set per node: the outline and the shadow of each text, which differ between texts
+//             without splitting their batch
+// The size of the letter in local pixels is not passed at all: it is read from how the quad stretches the atlas.
 #ifndef ZF_MSDF_TEXT_INCLUDED
 #define ZF_MSDF_TEXT_INCLUDED
 
@@ -21,6 +23,7 @@
 #define MSDF_KIND_SHADOW 1.0
 #define MSDF_KIND_SPRITE 2.0
 #define MSDF_KIND_SOLID 3.0
+#define MSDF_KIND_BITMAP 4.0
 
 // Pictures in the text. One copy of the material per sheet, so the pictures go in the batch of the text
 uniform sampler2D msdf_sprites : filter_linear_mipmap, repeat_disable, hint_default_white;
@@ -31,8 +34,18 @@ uniform float msdf_glow_width = 0.0;
 uniform float msdf_glow_strength = 0.8;
 uniform float msdf_effect_time = 0.0;
 
-varying vec4 zf_style;
+// x the distance range in atlas texels, y how far bold grows a letter in texels, z how far the outline reaches in local
+// pixels, w how far the shadow spreads in local pixels
+instance uniform vec4 msdf_shape = vec4(16.0, 2.24, 0.0, 0.0);
+instance uniform vec4 msdf_outline_color = vec4(0.0, 0.0, 0.0, 1.0);
+// How soft the shadow is, in local pixels
+instance uniform float msdf_shadow_blur = 0.0;
+
+varying vec4 zf_shape;
 varying vec4 zf_outline_color;
+varying float zf_shadow_blur;
+// What the quad is (MSDF_KIND_...), and 1 for a bold letter
+varying vec2 zf_kind;
 varying vec2 zf_local;
 // Godot multiplies the texture into COLOR before fragment() runs, so the colour of the letter is carried over on its own
 varying vec4 zf_face;
@@ -41,8 +54,14 @@ varying vec4 zf_coords;
 #endif
 
 void vertex() {
-	zf_style = CUSTOM0;
-	zf_outline_color = CUSTOM1;
+	// u lies in 0..1, so the code is what is left when it is taken away
+	float code = floor((UV.x + 0.5) * 0.5);
+	UV.x -= 2.0 * code;
+	float bold = step(4.5, code);
+	zf_kind = vec2(code - 5.0 * bold, bold);
+	zf_shape = msdf_shape;
+	zf_outline_color = msdf_outline_color;
+	zf_shadow_blur = msdf_shadow_blur;
 	zf_local = VERTEX;
 	zf_face = COLOR;
 #ifdef MSDF_SOFT_MASK
@@ -108,12 +127,24 @@ vec3 msdf_effect_color(vec2 p, float t) {
 }
 
 void fragment() {
-	float kind = zf_style.z;
+	float kind = zf_kind.x;
 	vec4 sampled = texture(TEXTURE, UV);
+	// Local pixels per texel of the atlas. Across a quad both the place and the atlas coordinate are linear, so the ratio of
+	// the areas they sweep over one screen pixel is exact; it follows <size=...>, slanted letters and fallback fonts alike.
+	vec2 texel = UV * vec2(textureSize(TEXTURE, 0));
+	vec2 tx = dFdx(texel);
+	vec2 ty = dFdy(texel);
+	vec2 lx = dFdx(zf_local);
+	vec2 ly = dFdy(zf_local);
+	float per_texel = sqrt(abs(lx.x * ly.y - lx.y * ly.x) / max(abs(tx.x * ty.y - tx.y * ty.x), 1e-12));
+	// The whole distance range in local pixels; the effects can reach half of it outside the edge
+	float range_local = zf_shape.x * per_texel;
+	float reach = range_local * 0.5;
+	float bold = zf_kind.y * zf_shape.y * per_texel;
 	// Signed distance to the edge of the letter, in local pixels, positive inside
-	float sd = (msdf_median(sampled) - 0.5) * zf_style.x;
+	float sd = (msdf_median(sampled) - 0.5) * range_local;
 	// The same for outlines, shadows and glows, which reach further out
-	float sd_out = (msdf_outer_distance(sampled) - 0.5) * zf_style.x;
+	float sd_out = (msdf_outer_distance(sampled) - 0.5) * range_local;
 	// One pixel of the screen, in the same units, whatever the node is scaled or rotated to. The length of the gradient,
 	// not fwidth: fwidth is |dFdx| + |dFdy|, which is one pixel across an upright edge but 1.41 across a diagonal one, so
 	// curves and slopes would fade over half a pixel more than they should and the text would look soft. This is what the
@@ -130,22 +161,26 @@ void fragment() {
 	} else if (kind > 1.5) {
 		result = texture(msdf_sprites, UV) * zf_face;
 	} else if (kind > 0.5) {
-		// A shadow: the letter again, spread and blurred
-		float a = clamp((sd_out + zf_style.y) / (aa_out + zf_style.w) + 0.5, 0.0, 1.0);
+		// A shadow: the letter again, spread and blurred. Past the range the field is flat, so the spread stops short of it
+		float spread = min(zf_shape.w, max(reach - 0.01, 0.0)) + bold;
+		float a = clamp((sd_out + spread) / (aa_out + zf_shadow_blur) + 0.5, 0.0, 1.0);
 		result = vec4(zf_face.rgb, zf_face.a * a);
 	} else {
 		// Bold grows the letter: the edge is moved outwards, out of the one baked font
-		float face = clamp((sd + zf_style.w) / aa + 0.5, 0.0, 1.0);
-		float outer = clamp((sd_out + zf_style.y) / aa_out + 0.5, 0.0, 1.0);
+		float outline = min(zf_shape.z, max(reach - bold - 0.01, 0.0));
+		float face = clamp((sd + bold) / aa + 0.5, 0.0, 1.0);
+		float outer = clamp((sd_out + bold + outline) / aa_out + 0.5, 0.0, 1.0);
+		// The outline fades with the face, and with the node's modulate, which Godot has put in the face's alpha
+		float outline_alpha = outline > 0.0 ? zf_outline_color.a * zf_face.a : 0.0;
 		vec4 colour = zf_face;
 		if (msdf_effect > 0) {
 			colour.rgb *= msdf_effect_color(zf_local, msdf_effect_time);
 		}
-		result = msdf_over(vec4(colour.rgb, colour.a * face), vec4(zf_outline_color.rgb, zf_outline_color.a * outer));
+		result = msdf_over(vec4(colour.rgb, colour.a * face), vec4(zf_outline_color.rgb, outline_alpha * outer));
 		if (msdf_effect > 0 && msdf_glow_width > 0.0) {
 			// The light reaches outside the letters, under everything else
-			float reach = clamp((sd_out + zf_style.y + msdf_glow_width) / (aa_out + msdf_glow_width), 0.0, 1.0);
-			float glow = max(reach - max(face, outer), 0.0) * msdf_glow_strength;
+			float glow_reach = clamp((sd_out + bold + outline + msdf_glow_width) / (aa_out + msdf_glow_width), 0.0, 1.0);
+			float glow = max(glow_reach - max(face, outer), 0.0) * msdf_glow_strength;
 			vec3 light = msdf_effect_color(zf_local, msdf_effect_time);
 			result = msdf_over(result, vec4(light, glow * zf_face.a));
 		}

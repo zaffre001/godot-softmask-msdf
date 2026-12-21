@@ -5,8 +5,10 @@ extends Control
 ## Text drawn from a distance field, so it stays sharp at any size.
 ##
 ## Godot shapes and breaks the text (HarfBuzz and the Unicode bidirectional algorithm), so Arabic letters join, marks sit where
-## the font puts them, and right to left mixes with left to right. This node turns the result into one mesh: the colour, size,
-## outline and shadow of every letter ride in the mesh, so letters in one font draw in one call whatever their style.
+## the font puts them, and right to left mixes with left to right. This node turns the result into one four-point primitive
+## per letter, the draw command Godot batches across nodes for its own labels. The colour, size, bold and italic of each
+## letter ride in the letter, and the outline and shadow of the node in instance uniforms, so texts in one [MsdfFont] and
+## one material share a draw call whatever their style.
 ##
 ## Outlines, shadows and glows reach at most half of the distance range of the font. [method MsdfFont.reach] says how far that
 ## is at a given size.
@@ -104,11 +106,11 @@ enum Writing {
 @export_range(0.0, 64.0, 0.1, "or_greater") var outline_width: float = 0.0:
 	set(value):
 		outline_width = maxf(0.0, value)
-		_mark_dirty()
+		_restyle()
 @export var outline_color: Color = Color.BLACK:
 	set(value):
 		outline_color = value
-		_mark_dirty()
+		_restyle()
 @export var shadow_color: Color = Color(0.0, 0.0, 0.0, 0.0):
 	set(value):
 		shadow_color = value
@@ -121,11 +123,11 @@ enum Writing {
 @export_range(0.0, 64.0, 0.1, "or_greater") var shadow_spread: float = 0.0:
 	set(value):
 		shadow_spread = maxf(0.0, value)
-		_mark_dirty()
+		_restyle()
 @export_range(0.0, 64.0, 0.1, "or_greater") var shadow_blur: float = 2.0:
 	set(value):
 		shadow_blur = maxf(0.0, value)
-		_mark_dirty()
+		_restyle()
 
 @export_group("Rich text")
 ## Read the tags in the text. Turn it off for text that players type.
@@ -163,6 +165,9 @@ enum Writing {
 		glow_strength = clampf(value, 0.0, 2.0)
 		_mark_dirty()
 
+## The atlas the last text drew from. Underlines and pictures need no atlas, and a text made of nothing else draws them with
+## this one, so it can still share a draw call with the texts beside it.
+static var _last_atlas := RID()
 ## The time the light effects are drawn at. Set it every frame to keep them moving while the tree is paused.
 static var effect_time: float = 0.0
 static var _live: Array[MsdfText] = []
@@ -170,7 +175,11 @@ static var _live: Array[MsdfText] = []
 var _dirty := true
 ## The last set of numbers warned about, so one text does not warn on every build.
 var _warned := ""
-var _meshes: Array[ArrayMesh] = []
+# One entry per quad, in the order they are drawn: four corners, one colour, four atlas coordinates (with the quad's code
+# in them, see msdf_text.gdshaderinc) and the atlas
+var _points: Array[PackedVector2Array] = []
+var _colors: Array[PackedColorArray] = []
+var _uvs: Array[PackedVector2Array] = []
 var _textures: Array[RID] = []
 var _text_size := Vector2.ZERO
 var _link_rects: Dictionary = {}
@@ -198,6 +207,13 @@ func _mark_dirty() -> void:
 	update_minimum_size()
 	queue_redraw()
 
+## For what is drawn only by the shader: the outline, and how far the shadow spreads and blurs. Nothing is laid out again,
+## so these can be animated every frame.
+func _restyle() -> void:
+	_report_reach()
+	_sync_material()
+	_sync_instance_values()
+
 ## Builds every text again. Call it after changing a style sheet or a sprite sheet while texts are shown.
 static func refresh_all() -> void:
 	for node in _live:
@@ -221,8 +237,10 @@ func _get_minimum_size() -> Vector2:
 func _draw() -> void:
 	if _dirty:
 		_build()
-	for i in _meshes.size():
-		RenderingServer.canvas_item_add_mesh(get_canvas_item(), _meshes[i].get_rid(), Transform2D(), Color.WHITE, _textures[i])
+	# Four-point primitives, which Godot batches across nodes as it does the letters of its own labels; a mesh never is
+	var item := get_canvas_item()
+	for i in _points.size():
+		RenderingServer.canvas_item_add_primitive(item, _points[i], _colors[i], _uvs[i], _textures[i])
 
 ## The size the text takes, after the last build.
 func get_text_size() -> Vector2:
@@ -300,16 +318,30 @@ func _tell_parents() -> void:
 			return
 		node = node.get_parent()
 
+## The outline and the shadow are the node's own, in instance uniforms, so texts that differ only in them still batch. They
+## are set on the rendering server, not with [method CanvasItem.set_instance_shader_parameter], which would save them in
+## the scene.
+func _sync_instance_values() -> void:
+	var item := get_canvas_item()
+	var texels := float(font.pixel_range) if font != null else float(MsdfFont.DEFAULT_PIXEL_RANGE)
+	var size_texels := float(font.msdf_size) if font != null else float(MsdfFont.DEFAULT_MSDF_SIZE)
+	RenderingServer.canvas_item_set_instance_shader_parameter(item, "msdf_shape",
+			Vector4(texels, BOLD_GROWTH * size_texels, maxf(outline_width, 0.0), maxf(shadow_spread, 0.0)))
+	RenderingServer.canvas_item_set_instance_shader_parameter(item, "msdf_outline_color",
+			Vector4(outline_color.r, outline_color.g, outline_color.b, outline_color.a))
+	RenderingServer.canvas_item_set_instance_shader_parameter(item, "msdf_shadow_blur", maxf(shadow_blur, 0.0))
+
 func _build() -> void:
 	_dirty = false
 	_report_reach()
-	for mesh in _meshes:
-		mesh.clear_surfaces()
-	_meshes.clear()
+	_points.clear()
+	_colors.clear()
+	_uvs.clear()
 	_textures.clear()
 	_link_rects.clear()
 	_text_size = Vector2.ZERO
 	_sync_material()
+	_sync_instance_values()
 	if font == null:
 		return
 	var base_font := font.get_font()
@@ -386,12 +418,7 @@ func _build() -> void:
 	_text_size = Vector2(widest if not autowrap else maxf(widest, 0.0), maxf(y - line_spacing, 0.0))
 
 	var shift := _vertical_shift()
-	for key: Variant in buckets:
-		var bucket: Dictionary = buckets[key]
-		var mesh := _make_mesh(bucket, shift)
-		if mesh != null:
-			_meshes.append(mesh)
-			_textures.append(bucket["texture"])
+	_finish(buckets, shift)
 	if not shift.is_zero_approx():
 		for id: String in _link_rects:
 			var moved: Array = []
@@ -497,37 +524,29 @@ func _emit_glyph(buckets: Dictionary, g: Dictionary, style: Dictionary, pen: Vec
 	var at: Vector2 = pen + Vector2(g["offset"]) + offset
 	var rect := Rect2(at, glyph_size)
 
+	# The distance range, how far bold grows the letter and how far the outline and the shadow may reach all follow from the
+	# font's settings and the size the quad is drawn at, which the shader reads off the quad itself
 	var is_msdf: bool = ts.font_is_multichannel_signed_distance_field(frid)
-	var range_local := 1.0
-	if is_msdf:
-		var msdf_size: int = maxi(ts.font_get_msdf_size(frid), 1)
-		range_local = float(ts.font_get_msdf_pixel_range(frid)) * float(g["font_size"]) / float(msdf_size)
-	var reach := range_local * 0.5
 	var face: Color = style.get("color", color)
 	face.a *= style.get("alpha", 1.0)
-	var bold: float = BOLD_GROWTH * float(g["font_size"]) if style.get("bold", false) else 0.0
+	var bold := 1.0 if style.get("bold", false) and is_msdf else 0.0
 	var slant: float = ITALIC_SLANT if style.get("italic", false) else 0.0
 	var bucket := _bucket(buckets, texture)
 
 	if shadow_color.a > 0.0 and is_msdf:
-		var spread := minf(shadow_spread, maxf(reach - 0.01, 0.0))
 		bucket["shadow"].append({
 			"rect": Rect2(rect.position + shadow_offset, rect.size),
 			"uv": uv,
 			"color": Color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a * face.a),
-			"c0": Color(range_local, spread + bold, KIND_SHADOW, shadow_blur),
-			"c1": Color(0, 0, 0, 0),
+			"code": _code(KIND_SHADOW, bold),
 			"slant": slant,
 			"baseline": pen.y + shadow_offset.y,
 		})
-	var outline := minf(outline_width, maxf(reach - bold - 0.01, 0.0))
 	bucket["main"].append({
 		"rect": rect,
 		"uv": uv,
 		"color": face,
-		"c0": Color(range_local, bold + outline, KIND_GLYPH if is_msdf else KIND_BITMAP, bold),
-		"c1": Color(outline_color.r, outline_color.g, outline_color.b,
-				outline_color.a * face.a if outline > 0.0 else 0.0),
+		"code": _code(KIND_GLYPH if is_msdf else KIND_BITMAP, bold),
 		"slant": slant,
 		"baseline": pen.y,
 	})
@@ -559,8 +578,7 @@ func _solid(rect: Rect2, face: Color) -> Dictionary:
 		"rect": rect,
 		"uv": Rect2(0, 0, 1, 1),
 		"color": face,
-		"c0": Color(1.0, 0.0, KIND_SOLID, 0.0),
-		"c1": Color(0, 0, 0, 0),
+		"code": _code(KIND_SOLID, 0.0),
 		"slant": 0.0,
 		"baseline": rect.position.y,
 	}
@@ -584,86 +602,80 @@ func _emit_sprite(buckets: Dictionary, rect: Rect2, info: Dictionary, line_origi
 		"rect": Rect2(rect.position + Vector2(line_origin.x, line_origin.y), rect.size),
 		"uv": Rect2(region.position / atlas, region.size / atlas),
 		"color": face,
-		"c0": Color(1.0, 0.0, KIND_SPRITE, 0.0),
-		"c1": Color(0, 0, 0, 0),
+		"code": _code(KIND_SPRITE, 0.0),
 		"slant": 0.0,
 		"baseline": rect.position.y,
 	})
 
-func _make_mesh(bucket: Dictionary, shift: Vector2) -> ArrayMesh:
-	var quads: Array = bucket["shadow"] + bucket["main"]
-	if quads.is_empty():
-		return null
-	var verts := PackedVector2Array()
-	var uvs := PackedVector2Array()
-	var colors := PackedColorArray()
-	var c0 := PackedFloat32Array()
-	var c1 := PackedFloat32Array()
-	var indices := PackedInt32Array()
-	verts.resize(quads.size() * 4)
-	uvs.resize(quads.size() * 4)
-	colors.resize(quads.size() * 4)
-	c0.resize(quads.size() * 16)
-	c1.resize(quads.size() * 16)
-	indices.resize(quads.size() * 6)
-	var v := 0
-	var f := 0
-	var i := 0
-	for quad: Dictionary in quads:
-		var rect: Rect2 = quad["rect"]
-		var uv: Rect2 = quad["uv"]
-		var slant: float = quad["slant"]
-		var baseline: float = quad["baseline"]
-		var corners := [
-			rect.position,
-			Vector2(rect.end.x, rect.position.y),
-			rect.end,
-			Vector2(rect.position.x, rect.end.y),
-		]
-		var uv_corners := [
-			uv.position,
-			Vector2(uv.end.x, uv.position.y),
-			uv.end,
-			Vector2(uv.position.x, uv.end.y),
-		]
-		var face: Color = quad["color"]
-		var a: Color = quad["c0"]
-		var b: Color = quad["c1"]
-		for k in 4:
-			var point: Vector2 = corners[k]
-			if slant != 0.0:
-				point.x += (baseline - point.y) * slant
-			verts[v + k] = point + shift
-			uvs[v + k] = uv_corners[k]
-			colors[v + k] = face
-			c0[f + k * 4 + 0] = a.r
-			c0[f + k * 4 + 1] = a.g
-			c0[f + k * 4 + 2] = a.b
-			c0[f + k * 4 + 3] = a.a
-			c1[f + k * 4 + 0] = b.r
-			c1[f + k * 4 + 1] = b.g
-			c1[f + k * 4 + 2] = b.b
-			c1[f + k * 4 + 3] = b.a
-		indices[i + 0] = v + 0
-		indices[i + 1] = v + 1
-		indices[i + 2] = v + 2
-		indices[i + 3] = v + 0
-		indices[i + 4] = v + 2
-		indices[i + 5] = v + 3
-		v += 4
-		f += 16
-		i += 6
+## What a quad is, as it rides in the atlas coordinate: the kind, and 5 more for a bold letter.
+static func _code(kind: float, bold: float) -> float:
+	return kind + 5.0 * bold
 
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_TEX_UV] = uvs
-	arrays[Mesh.ARRAY_COLOR] = colors
-	arrays[Mesh.ARRAY_CUSTOM0] = c0
-	arrays[Mesh.ARRAY_CUSTOM1] = c1
-	arrays[Mesh.ARRAY_INDEX] = indices
-	var format := (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) \
-			| (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, format)
-	return mesh
+## Puts the quads in the order they are drawn. All shadows go under all letters, and quads that share an atlas go together,
+## because a change of atlas starts a new draw call. Underlines and pictures sample nothing from the atlas, so they take the
+## one most letters use and go with them.
+func _finish(buckets: Dictionary, shift: Vector2) -> void:
+	var fill := RID()
+	var most := -1
+	for key: Variant in buckets:
+		var bucket: Dictionary = buckets[key]
+		var texture: RID = bucket["texture"]
+		if texture.is_valid() and bucket["main"].size() > most:
+			most = bucket["main"].size()
+			fill = texture
+	if fill.is_valid():
+		_last_atlas = fill
+	else:
+		fill = _last_atlas
+	var order: Array[Dictionary] = []
+	var loose: Dictionary = {}
+	for key: Variant in buckets:
+		var bucket: Dictionary = buckets[key]
+		var texture: RID = bucket["texture"]
+		if not texture.is_valid():
+			loose = bucket
+		elif texture == fill:
+			order.push_front(bucket)
+		else:
+			order.append(bucket)
+	for bucket in order:
+		for quad: Dictionary in bucket["shadow"]:
+			_emit_quad(quad, bucket["texture"], shift)
+	for bucket in order:
+		for quad: Dictionary in bucket["main"]:
+			_emit_quad(quad, bucket["texture"], shift)
+		if bucket["texture"] == fill and not loose.is_empty():
+			for quad: Dictionary in loose["main"]:
+				_emit_quad(quad, fill, shift)
+			loose = {}
+	if not loose.is_empty():
+		for quad: Dictionary in loose["main"]:
+			_emit_quad(quad, fill, shift)
+
+func _emit_quad(quad: Dictionary, texture: RID, shift: Vector2) -> void:
+	var rect: Rect2 = quad["rect"]
+	var uv: Rect2 = quad["uv"]
+	var slant: float = quad["slant"]
+	var baseline: float = quad["baseline"]
+	# The code rides in the whole part of u; u itself lies in 0..1
+	var lift := 2.0 * float(quad["code"])
+	var points := PackedVector2Array([
+		rect.position,
+		Vector2(rect.end.x, rect.position.y),
+		rect.end,
+		Vector2(rect.position.x, rect.end.y),
+	])
+	for k in 4:
+		var point := points[k]
+		if slant != 0.0:
+			point.x += (baseline - point.y) * slant
+		points[k] = point + shift
+	_points.append(points)
+	_colors.append(PackedColorArray([quad["color"]]))
+	_uvs.append(PackedVector2Array([
+		Vector2(uv.position.x + lift, uv.position.y),
+		Vector2(uv.end.x + lift, uv.position.y),
+		Vector2(uv.end.x + lift, uv.end.y),
+		Vector2(uv.position.x + lift, uv.end.y),
+	]))
+	_textures.append(texture)

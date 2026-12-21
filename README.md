@@ -5,13 +5,13 @@ Two small addons for Godot 4 UI. Use either one alone, or both together.
 | Addon | What it does |
 |---|---|
 | [`zaffre_soft_mask`](addons/zaffre_soft_mask) | Cuts `Control` nodes to rounded rectangles, ellipses, holes or pictures, with smooth or blurred edges. Also draws liquid glass panels |
-| [`zaffre_msdf_text`](addons/zaffre_msdf_text) | Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links, in one draw call per text |
+| [`zaffre_msdf_text`](addons/zaffre_msdf_text) | Draws text that stays sharp at any size, with outlines, shadows, moving light effects, rich text, inline pictures and links, and batches many texts into one draw call |
 
 - **Smooth mask edges.** Godot cuts UI with `clip_contents`, an upright rectangle with hard edges, or with `clip_children`, which keeps children inside what their parent draws, costs a draw call more per parent, and softens the edge by 10 px at most. A soft mask draws its shape from a formula, so its edge is one screen pixel wide at any scale or rotation, or as blurred as you like, and moving the mask changes no material, so items under it still batch.
-- **One material, whatever the style.** Colours, sizes, outlines, shadows and glows ride in the vertices of one mesh, so a text in one font draws in one call however mixed its styles are. Each text is a call of its own, though: Godot batches many `Label`s into one call and does not batch these ([measured](#compared-with-godots-own-nodes)).
+- **Many texts, one draw call.** Each letter is a four-point primitive, the draw command Godot batches for its own `Label`s. Colours, sizes, bold and italic ride in the letters, and each text's outline and shadow in instance uniforms, so texts in one font share one call however their styles differ: forty texts in ten outline styles take one call, where forty outlined `Label`s take eighty ([measured](#compared-with-godots-own-nodes)).
 - **Soft mask integration.** Install both addons and the text is cut like everything else. There is nothing to set up: the text shader finds the mask addon at run time.
 - **No font baking.** The atlas is Godot's own MSDF atlas, made on demand for the characters that are used, so nothing has to be baked and nothing goes stale when the text changes.
-- **Shaping from Godot.** `TextServer` lays the text out, so Arabic letters join, marks sit where the font puts them, right to left mixes with left to right, and line breaks follow the Unicode rules. This addon only turns the result into a mesh.
+- **Shaping from Godot.** `TextServer` lays the text out, so Arabic letters join, marks sit where the font puts them, right to left mixes with left to right, and line breaks follow the Unicode rules. This addon only turns the result into quads.
 
 Godot's own `Label` and `RichTextLabel` have an input field, auto-sizing, tables, text effects of their own and more tags. Use them where you need those; this is for text that is scaled, animated, outlined, glowing or cut by a soft mask.
 
@@ -137,6 +137,7 @@ add_child(text)
 
 - Godot bakes the atlas on demand, for the characters that are used, so there is no bake step and nothing to bake again when the text changes. One atlas serves every size.
 - Outlines, shadows and glows reach at most half of the distance range. `font.reach(font_size)` says how far that is in pixels at a given size; widen `pixel_range` for more.
+- Texts that use the same `MsdfFont` resource draw from one atlas and batch; [Draw calls](#draw-calls) says when they do.
 - Godot imports a font with a distance range of 8 texels at `msdf_size` 48, which reaches 4 px at 48 px: enough for plain text and narrow for an outline. `MsdfFont` starts at 16, at `msdf_size` 64.
 
 ### The distance range
@@ -226,6 +227,19 @@ Aurora has green, blue and violet bands that drift slowly. Hologram looks like a
 - A wide glow needs a wide distance range: `pixel_range` of 24 or more for a glow of about a tenth of the font size.
 - The effects follow the tree's own clock, so they stop while the tree is paused. To keep them moving, set `MsdfText.effect_time` every frame.
 
+### Draw calls
+
+Each letter is a four-point primitive, the draw command Godot batches for the letters of its own `Label`s. Texts that come one after another in the tree go in one draw call when they
+
+- use the same `MsdfFont` resource, so their letters come from one atlas (two `MsdfFont`s over one file bake two atlases);
+- draw with the same material: the same sprite sheet, effect, glow width and glow strength. Outline, shadow, colour, size, bold and italic may all differ;
+- are under the same clip, or the same soft mask.
+
+Anything else drawn between them, such as a panel's style box, starts a new call, as it does between `Label`s.
+
+- The outline and the shadow of each text are instance uniforms, so changing `outline_width`, `outline_color`, `shadow_spread` or `shadow_blur` lays nothing out again, and they can be animated every frame. They are set on the rendering server and are not saved in the scene; the inspector still lists them under Instance Shader Parameters, where a change is written over by the next build. Godot gives every node that has them 16 of the 65,536 slots in `rendering/limits/global_shader_variables/buffer_size`, so about 4,000 texts can exist at once, fewer when 3D nodes use instance uniforms too. Raise that setting for more.
+- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: 1.2 ms for 3,500 characters with a shadow, on the test machine. Laying it out again after a change of text takes longer, about 45 ms for the same text.
+
 ### Limits
 
 - No input field, no auto-sizing, no ellipsis or page overflow, and no `<table>`, `<font>` or `<sup>`.
@@ -260,26 +274,26 @@ The two distance field atlases are not baked at the same size, and most of the d
 |---|---|---|
 | 40 `Label`s | 1 | 1 |
 | 40 `Label`s with Godot's MSDF | 1 | 1 |
-| 40 MSDF Texts | 40 | 40 |
+| 40 MSDF Texts | 1 | 1 |
 | 40 `Label`s in 10 outline styles | 80 | 80 |
 | 40 `Label`s with Godot's MSDF, in 10 outline styles | 1 | 80 |
-| 40 MSDF Texts in 10 outline styles | 40 | 40 |
+| 40 MSDF Texts in 10 outline styles | 1 | 1 |
 | 12 panels cut by `clip_contents` | 24 | 24 |
 | 12 panels cut by `clip_children` | 36 | 36 |
 | 12 panels cut by `SoftMask`, with a sharp or a blurred edge | 24 | 24 |
 
-Each panel holds a rectangle and a label. Godot batches separate `Label`s into one call, but not meshes, and each MSDF Text is a mesh: one MSDF Text is one call however many styles it mixes, and forty are forty. Where a screen holds many separate plain labels, `Label` costs fewer calls.
+Each panel holds a rectangle and a label. An outline splits a `Label` into two passes, one for the outline and one for the face, and Forward+ and Mobile keep the outline width of Godot's MSDF labels in the batch, so they split those as well. An MSDF Text draws its outline and face in one pass and carries its outline in an instance uniform, so outlines split nothing. The texts were in one `MsdfFont`; [Draw calls](#draw-calls) says what splits them.
 
-Not measured: how far the drawn edges are from the outlines in the font, the CPU time to build a text, and GPU time. The GPU here is a software rasteriser, whose timings say nothing about a real one.
+Not measured: how far the drawn edges are from the outlines in the font, and GPU time. `tests/measure.gd` also times laying out and redrawing one long text on the CPU; [Draw calls](#draw-calls) gives the numbers. The GPU here is a software rasteriser, whose timings say nothing about a real one.
 
 ## Test environment
 
 - Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
-- 78 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, one mesh per atlas, text cut by a mask, how many greys an edge keeps at a given distance range, and that the edge fades over the same width at any angle.
+- 83 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, forty texts in ten outline styles in one draw call, modulate fading outlines and shadows with the face, outlines restyled without a new layout, instance uniforms kept out of saved scenes, text cut by a mask and keeping its outline there, how many greys an edge keeps at a given distance range, and that the edge fades over the same width at any angle.
 - The eight demo pages come out the same on the three, with two exceptions. Elsewhere no pixel differs by more than 7 of 255 on any channel, apart from 7 single pixels on the edges of masks (up to 42). The light effects follow the clock, so two runs on one renderer already differ. Blurred glass differs on Forward+, by up to 87 of 255, inside the blurred panels and nowhere else: the blur reads the smaller mipmaps of the screen copy, and Forward+ makes those in its own way. Mobile matches Compatibility there to within 3.
 - The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.
-- Draw calls and glyph cache memory are measured against Godot's own nodes [above](#compared-with-godots-own-nodes); edge accuracy and speed are not.
+- Draw calls and glyph cache memory are measured against Godot's own nodes [above](#compared-with-godots-own-nodes); edge accuracy and GPU speed are not.
 
 ## Development
 
