@@ -100,8 +100,8 @@ A `Control` that bends what is behind it at its edges. It reads the screen, so i
 |---|---|---|---|
 | `radius`, `per_corner`, `corner_radii` | | `32.0` | The shape, as for `SoftMask` |
 | `bevel` | `float` | `28.0` | Width in pixels of the curved edge. The glass bends most here |
-| `refraction` | `float` | `40.0` | How far what is behind is shifted at the border. Negative bends the other way |
-| `blur` | `float` | `0.0` | Blur of what shows through, in mip levels of the screen copy (0 to 8) |
+| `refraction` | `float` | `40.0` | How far what is behind is shifted at the border, in the panel's own pixels. Negative bends the other way |
+| `blur` | `float` | `0.0` | Blur of what shows through, in mip levels of the screen copy (0 to 8); each one doubles it, and it grows with the panel's scale |
 | `dispersion` | `float` | `0.0` | How much the colours split where the glass bends (0 to 1) |
 | `tint` | `Color` | `(1, 1, 1, 0)` | Laid over what shows through; its alpha is how much |
 | `rim` | `float` | `0.35` | A light edge along the rim, as a part of the bevel |

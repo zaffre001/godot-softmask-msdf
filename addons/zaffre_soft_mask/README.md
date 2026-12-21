@@ -45,8 +45,8 @@ is_point_visible(point)         # the same in global (canvas) space
 |---|---|---|
 | `radius`, `per_corner`, `corner_radii` | `32.0` | The shape, as for `SoftMask` |
 | `bevel` | `28.0` | Width in pixels of the curved edge. The glass bends most here |
-| `refraction` | `40.0` | How far what is behind is shifted at the border. Negative bends the other way |
-| `blur` | `0.0` | Blur of what shows through, in mip levels of the screen copy |
+| `refraction` | `40.0` | How far what is behind is shifted at the border, in the panel's own pixels. Negative bends the other way |
+| `blur` | `0.0` | Blur of what shows through, in mip levels of the screen copy; each one doubles it, and it grows with the panel's scale |
 | `dispersion` | `0.0` | How much the colours split where the glass bends |
 | `tint` | `(1, 1, 1, 0)` | Colour laid over what shows through; its alpha is how much |
 | `rim` | `0.35` | A light edge along the rim, as a part of the bevel |

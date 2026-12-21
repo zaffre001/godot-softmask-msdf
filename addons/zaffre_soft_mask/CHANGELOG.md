@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- `LiquidGlass` bends, blurs and copies the screen in its own pixels, as its bevel already was. Refraction and the margin
+  of the screen copy were taken as screen pixels and the blur as mip levels of the screen, so a scaled panel, or any panel
+  in a window stretched over a larger screen, bent and blurred less than its size asked for: at twice the size it bent
+  just as far and blurred just as wide.
+
 ## 0.1.0
 
 First release, ported from [unity-softmask-msdf](https://github.com/zaffre001/unity-softmask-msdf).

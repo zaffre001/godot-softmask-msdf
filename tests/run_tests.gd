@@ -41,6 +41,7 @@ func _run_all() -> void:
 	await _test_mask_leaves_outsiders_alone()
 	await _test_mask_releases_materials()
 	await _test_liquid_glass()
+	await _test_glass_follows_its_scale()
 	await _test_text_is_crisp()
 	await _test_text_scales_without_blurring()
 	await _test_edge_keeps_its_greys()
@@ -366,6 +367,57 @@ func _test_liquid_glass() -> void:
 	_check("glass: the blur smooths what shows through", blurred < plain, "blurred=%.3f plain=%.3f" % [blurred, plain])
 	_check("glass: the bend moves what is behind it",
 			not img.get_pixel(90, 130).is_equal_approx(img.get_pixel(90, 280)))
+
+## Bevel, refraction and blur are all in the panel's own pixels, so a panel drawn twice as large (a scaled parent, or a window
+## stretched over a larger screen) bends twice as far and blurs twice as wide.
+func _test_glass_follows_its_scale() -> void:
+	var seen := []
+	var spread := []
+	for k: float in [1.0, 2.0]:
+		for blurred in [false, true]:
+			_clear()
+			var line := ColorRect.new()
+			line.color = Color(0, 1, 0)
+			line.position = Vector2(100, 0)
+			line.size = Vector2(2, 720)
+			_stage.add_child(line)
+			var holder := Control.new()
+			holder.position = Vector2(104 if not blurred else 60, 100)
+			holder.scale = Vector2(k, k)
+			_stage.add_child(holder)
+			var glass := LiquidGlass.new()
+			glass.size = Vector2(300, 200)
+			glass.radius = 0.0
+			glass.bevel = 90.0 if not blurred else 0.0
+			glass.refraction = 30.0 if not blurred else 0.0
+			glass.blur = 0.0 if not blurred else 2.0
+			glass.rim = 0.0
+			glass.tint = Color(1, 1, 1, 0)
+			holder.add_child(glass)
+			var img := await _render()
+			var row := 100 + int(100.0 * k)
+			if not blurred:
+				# Where the line shows through, along a row through the middle of the panel
+				var best := -1.0
+				var at := 0
+				for x in range(105, 104 + int(280.0 * k)):
+					var c := img.get_pixel(x, row)
+					if c.g - c.r > best:
+						best = c.g - c.r
+						at = x
+				seen.append(float(at) - 101.0)
+			else:
+				# How wide the line is once blurred
+				var wide := 0
+				for x in range(61, 60 + int(280.0 * k)):
+					var c := img.get_pixel(x, row)
+					if c.g - c.r > 0.02:
+						wide += 1
+				spread.append(float(wide))
+	_check("glass: a panel twice as large bends twice as far", absf(seen[1] / maxf(seen[0], 1.0) - 2.0) < 0.3,
+			"the line shows %.0f px and %.0f px inside the border" % seen)
+	_check("glass: and blurs twice as wide", absf(spread[1] / maxf(spread[0], 1.0) - 2.0) < 0.6,
+			"the blurred line is %.0f px and %.0f px wide" % spread)
 
 func _test_text_is_crisp() -> void:
 	_clear()

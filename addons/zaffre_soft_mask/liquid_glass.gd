@@ -44,12 +44,14 @@ const DISPERSION_SPREAD := 0.35
 	set(value):
 		bevel = maxf(0.0, value)
 		_mark_dirty()
-## How far the picture behind is shifted at the border, in pixels. Negative values bend the other way.
+## How far the picture behind is shifted at the border, in this node's own pixels, like [member bevel]: a scaled panel bends
+## as far for its size. Negative values bend the other way.
 @export_range(-256.0, 256.0, 0.1, "or_greater", "or_less") var refraction: float = 40.0:
 	set(value):
 		refraction = value
 		_mark_dirty()
-## Blur of what shows through, in mip levels of the screen copy.
+## Blur of what shows through, in mip levels of the screen copy: each step doubles it, and 1 spans about two of this node's own
+## pixels, so a scaled panel blurs as much for its size.
 @export_range(0.0, 8.0, 0.01) var blur: float = 0.0:
 	set(value):
 		blur = clampf(value, 0.0, 8.0)
@@ -142,12 +144,14 @@ func _sync_copy() -> void:
 	# whatever is around it. Only a sharp panel can get away with copying its own rectangle.
 	var whole := blur > 0.0
 	_copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT if whole else BackBufferCopy.COPY_MODE_RECT
-	# The copy has to cover everything the refraction reaches for, the color split included
-	var margin := absf(refraction) * (1.0 + dispersion * DISPERSION_SPREAD) + 2.0
+	# The copy has to cover everything the refraction reaches for, the color split included. That is in the panel's own
+	# pixels, so it grows with the panel's scale on the way to canvas or screen space.
+	var reach := absf(refraction) * (1.0 + dispersion * DISPERSION_SPREAD)
 	_copy.position = Vector2.ZERO
 	# The copy rectangle is read in canvas space
-	_copy.rect = _canvas_rect().grow(margin)
-	var bounds := screen if whole else _screen_rect().grow(margin).intersection(screen)
+	_copy.rect = _canvas_rect().grow(reach * _largest_scale(get_global_transform()) + 2.0)
+	var bounds := screen if whole else \
+			_screen_rect().grow(reach * _largest_scale(get_global_transform_with_canvas()) + 2.0).intersection(screen)
 	var scale := Vector2(1.0 / maxf(screen.size.x, 1.0), 1.0 / maxf(screen.size.y, 1.0))
 	_material.set_shader_parameter("screen_bounds", Vector4(
 			bounds.position.x * scale.x, bounds.position.y * scale.y,
@@ -160,6 +164,9 @@ func _canvas_rect() -> Rect2:
 ## The same rectangle in screen space, which is where the shader reads the screen.
 func _screen_rect() -> Rect2:
 	return _rect_through(get_global_transform_with_canvas())
+
+static func _largest_scale(xform: Transform2D) -> float:
+	return maxf(xform.x.length(), xform.y.length())
 
 func _rect_through(xform: Transform2D) -> Rect2:
 	var box := Rect2(xform * Vector2.ZERO, Vector2.ZERO)
