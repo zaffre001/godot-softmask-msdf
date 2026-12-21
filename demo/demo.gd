@@ -1,21 +1,33 @@
 # The demo. Every page is built in code, so the repository carries no scene files that are hard to read in a diff and no
-# binary art: the pictures are drawn in pictures.gd when the demo starts.
+# binary art: the pictures are drawn in pictures.gd and stripes.gdshader when the demo starts.
 #
-# Keys 1 to 6 change the page, or use the buttons on the left.
+# Keys 1 to 8 change the page, or use the buttons at the top right. Each page fills the whole window, because each one is
+# also a picture in the README (demo/shots.tscn takes them).
 extends Control
 
 const Pictures := preload("res://demo/pictures.gd")
+const STRIPES := preload("res://demo/stripes.gdshader")
 
-const PAGES := ["Soft Mask", "Liquid Glass", "MSDF Text", "Rich text", "The world", "Light effects"]
+const PAGES := ["Soft Mask", "Liquid Glass", "MSDF Text", "Rich text", "The world", "Light effects",
+		"Compared: text", "Compared: masks"]
+
+const BACKGROUND := Color(0.086, 0.098, 0.17)
+const PANEL := Color(0.14, 0.16, 0.29)
+const LAVENDER := Color(0.62, 0.66, 0.87)
+const YELLOW := Color(1.0, 0.83, 0.25)
+const PINK := Color(0.96, 0.35, 0.47)
+const MINT := Color(0.24, 0.86, 0.68)
+const INK := Color(0.05, 0.06, 0.11)
+const LEVEL_UP := "res://demo/fonts/LevelUp-Bold.ttf"
 
 var _page := 0
 var _body: Control
+var _nav: HBoxContainer
 var _buttons: Array[Button] = []
 var _star: ImageTexture
-var _scenery: ImageTexture
 var _icons: MsdfSpriteSheet
 var _ui: MsdfFont
-# Plain big text: a narrow distance range, so the edge keeps its greys
+# Plain text in the display face: a narrow distance range, so the edge keeps its greys
 var _title: MsdfFont
 # The same face for outlines, shadows and glows: a range wide enough for them, and a slightly rougher edge for it
 var _display: MsdfFont
@@ -23,38 +35,41 @@ var _arabic: MsdfFont
 var _thai: MsdfFont
 
 func _ready() -> void:
-	RenderingServer.set_default_clear_color(Color(0.055, 0.06, 0.085))
+	RenderingServer.set_default_clear_color(BACKGROUND)
 	_star = Pictures.star()
-	_scenery = Pictures.scenery()
 	_icons = Pictures.icons()
-	# Nothing on these pages puts an outline or a glow on the body face, so the range is set by the smallest size drawn
-	# (10 px): it only has to cover the one pixel the edge fades over. Every texel past that is edge smoothness given away.
+	# Nothing on these pages puts an outline or a glow on the body face, so the range is set by the smallest size drawn: it
+	# only has to cover the one pixel the edge fades over. Every texel past that is edge smoothness given away.
 	_ui = _font("res://demo/fonts/Inter-Regular.otf", 10)
-	_title = _font("res://demo/fonts/LevelUp-Bold.ttf", 8)
-	# The widest ask on these pages is an outline of 5 and a glow of 8 at 58 px, and a glow reaches from the outer edge of
-	# the outline: 13 px of reach, which is range 29 at this msdf_size. Rounded up to 30 for the bold growth.
-	_display = _font("res://demo/fonts/LevelUp-Bold.ttf", 30)
+	_ui.fallbacks = [load("res://demo/fonts/NotoSansThai-Regular.ttf")]
+	_title = _font(LEVEL_UP, 8)
+	# The widest ask on these pages is a glow of 16 at 150 px with an outline of 2 under it: 18 px of reach, which is range 16
+	# at 150 px, and an outline of 8 at 64 px, range 16 too. The shadow under the headline spreads 4 and is offset, which the
+	# range does not have to cover. 30 leaves room and costs little at these sizes.
+	_display = _font(LEVEL_UP, 30)
 	_arabic = _font("res://demo/fonts/NotoSansArabic-Regular.ttf", 10)
 	_thai = _font("res://demo/fonts/NotoSansThai-Regular.ttf", 10)
-	_ui.fallbacks = [load("res://demo/fonts/NotoSansThai-Regular.ttf")]
-
-	var side := VBoxContainer.new()
-	side.position = Vector2(24, 24)
-	side.custom_minimum_size = Vector2(180, 0)
-	side.add_theme_constant_override("separation", 6)
-	add_child(side)
-	for i in PAGES.size():
-		var button := Button.new()
-		button.text = "%d  %s" % [i + 1, PAGES[i]]
-		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		button.pressed.connect(show_page.bind(i))
-		side.add_child(button)
-		_buttons.append(button)
 
 	_body = Control.new()
-	_body.position = Vector2(230, 24)
-	_body.size = Vector2(1026, 672)
+	_body.size = Vector2(1280, 720)
+	_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_body)
+
+	_nav = HBoxContainer.new()
+	_nav.add_theme_constant_override("separation", 4)
+	_nav.modulate = Color(1, 1, 1, 0.8)
+	add_child(_nav)
+	for i in PAGES.size():
+		var button := Button.new()
+		button.text = str(i + 1)
+		button.tooltip_text = PAGES[i]
+		button.custom_minimum_size = Vector2(30, 28)
+		button.add_theme_font_size_override("font_size", 14)
+		button.focus_mode = Control.FOCUS_NONE
+		button.pressed.connect(show_page.bind(i))
+		_nav.add_child(button)
+		_buttons.append(button)
+	_nav.position = Vector2(1280.0 - 12.0 - 34.0 * float(PAGES.size()), 8.0)
 	show_page(0)
 
 func _font(path: String, pixel_range: int) -> MsdfFont:
@@ -72,6 +87,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if at >= 0 and at < PAGES.size():
 		show_page(at)
 
+## The page buttons, which the screenshots leave out.
+func show_nav(on: bool) -> void:
+	_nav.visible = on
+
 func show_page(at: int) -> void:
 	_page = at
 	for i in _buttons.size():
@@ -85,419 +104,526 @@ func show_page(at: int) -> void:
 		2: _page_msdf_text()
 		3: _page_rich_text()
 		4: _page_world()
-		_: _page_effects()
+		5: _page_effects()
+		6: _page_compare_text()
+		_: _page_compare_masks()
 
 # --- the pieces every page uses ------------------------------------------------------------------------------------------
 
-func _label(body: String, at: Vector2, px: float = 18.0, parent: Control = null) -> MsdfText:
+func _text(body: String, face: MsdfFont, px: float, at: Vector2, box: Vector2, tint: Color = Color.WHITE,
+		parent: Control = null) -> MsdfText:
 	var node := MsdfText.new()
-	node.font = _ui
+	node.font = face
 	node.text = body
 	node.font_size = px
-	node.color = Color(0.72, 0.76, 0.84)
+	node.color = tint
 	node.position = at
-	node.size = Vector2(320, px * 1.6)
+	node.size = box
 	node.autowrap = false
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	(parent if parent != null else _body).add_child(node)
 	return node
 
-func _tile(at: Vector2, tile_size: Vector2, caption: String) -> SoftMask:
+## A caption in the muted colour, centred on a box.
+func _caption(body: String, at: Vector2, width: float, px: float = 20.0, parent: Control = null) -> MsdfText:
+	var node := _text(body, _title, px, at, Vector2(width, px * 1.6), LAVENDER, parent)
+	node.rich_text = false
+	node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	return node
+
+## A label in the muted colour, from the left, showing its tags as they are.
+func _tag_line(body: String, at: Vector2, px: float = 19.0) -> MsdfText:
+	var node := _text(body, _title, px, at, Vector2(620, px * 1.6), LAVENDER)
+	node.rich_text = false
+	return node
+
+func _stripes(parent: Control, rect: Rect2, from: Color = Color(0.22, 0.78, 0.97), to: Color = Color(0.38, 0.32, 0.95),
+		ramp: Vector2 = Vector2(0.5, 0.5)) -> ColorRect:
+	var fill := ColorRect.new()
+	fill.position = rect.position
+	fill.size = rect.size
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var material := ShaderMaterial.new()
+	material.shader = STRIPES
+	material.set_shader_parameter("from_color", from)
+	material.set_shader_parameter("to_color", to)
+	material.set_shader_parameter("ramp", ramp)
+	fill.material = material
+	parent.add_child(fill)
+	return fill
+
+func _panel(rect: Rect2, tint: Color = PANEL, radius: int = 22) -> Panel:
+	var panel := Panel.new()
+	var box := StyleBoxFlat.new()
+	box.bg_color = tint
+	box.set_corner_radius_all(radius)
+	box.anti_aliasing = true
+	panel.add_theme_stylebox_override("panel", box)
+	panel.position = rect.position
+	panel.size = rect.size
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_body.add_child(panel)
+	return panel
+
+## The words SOFT MASK in two big outlined lines, wider than the tile so the mask has something to cut.
+func _soft_mask_words(parent: Control, box: Vector2, px: float = 94.0) -> MsdfText:
+	var node := _text("SOFT\nMASK", _display, px, Vector2(-60, box.y * 0.5 - px * 1.08), Vector2(box.x + 120, px * 2.4),
+			Color.WHITE, parent)
+	node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	node.outline_width = px * 0.065
+	node.outline_color = INK
+	node.line_spacing = -px * 0.2
+	return node
+
+## A mask with stripes and the words under it, and a caption below.
+func _mask_tile(at: Vector2, tile: Vector2, caption: String) -> SoftMask:
 	var mask := SoftMask.new()
 	mask.position = at
-	mask.size = tile_size
+	mask.size = tile
 	_body.add_child(mask)
-	_label(caption, at + Vector2(0.0, tile_size.y + 6.0), 15.0)
+	_stripes(mask, Rect2(Vector2.ZERO, tile))
+	_soft_mask_words(mask, tile)
+	_caption(caption, Vector2(at.x - 20.0, at.y + tile.y + 12.0), tile.x + 40.0, 21.0)
 	return mask
 
-func _swatch(parent: Control, tile_size: Vector2, from: Color, to: Color) -> void:
-	var gradient := GradientTexture2D.new()
-	gradient.width = int(tile_size.x)
-	gradient.height = int(tile_size.y)
-	gradient.fill_from = Vector2(0, 0)
-	gradient.fill_to = Vector2(1, 1)
-	gradient.gradient = Gradient.new()
-	gradient.gradient.set_color(0, from)
-	gradient.gradient.set_color(1, to)
-	var rect := TextureRect.new()
-	rect.texture = gradient
-	rect.size = tile_size
-	parent.add_child(rect)
+func _circle(center: Vector2, radius: float, tint: Color) -> SoftMask:
+	var mask := SoftMask.new()
+	mask.shape = SoftMask.MaskShape.ELLIPSE
+	mask.position = center - Vector2(radius, radius)
+	mask.size = Vector2(radius, radius) * 2.0
+	mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_body.add_child(mask)
+	var fill := ColorRect.new()
+	fill.color = tint
+	fill.size = mask.size
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mask.add_child(fill)
+	return mask
 
 # --- the pages -----------------------------------------------------------------------------------------------------------
 
 func _page_soft_mask() -> void:
-	var tile := Vector2(220, 150)
-	var gap := Vector2(250, 196)
-	var warm := [Color(1.0, 0.68, 0.26), Color(0.95, 0.30, 0.46)]
-	var cool := [Color(0.30, 0.86, 1.0), Color(0.42, 0.36, 0.98)]
+	var tile := Vector2(272, 240)
+	var xs := [36.0, 348.0, 660.0, 972.0]
+	var top := 52.0
+	var low := 392.0
 
-	var a := _tile(Vector2(0, 0), tile, "a radius for each corner")
+	var a := _mask_tile(Vector2(xs[0], top), tile, "Radius per corner")
 	a.per_corner = true
-	a.corner_radii = Vector4(60, 8, 60, 8)
-	_swatch(a, tile, warm[0], warm[1])
+	a.corner_radii = Vector4(30, 8, 76, 12)
 
-	var b := _tile(Vector2(gap.x, 0), tile, "a blurred edge")
-	b.radius = 20.0
-	b.edge_blur = 40.0
-	_swatch(b, tile, cool[0], cool[1])
+	var b := _mask_tile(Vector2(xs[1], top), tile, "Edge blur")
+	b.radius = 18.0
+	b.edge_blur = 30.0
 
-	var c := _tile(Vector2(gap.x * 2, 0), tile, "an ellipse")
+	var c := _mask_tile(Vector2(xs[2], top), tile, "Ellipse")
 	c.shape = SoftMask.MaskShape.ELLIPSE
-	_swatch(c, tile, warm[1], cool[1])
 
-	var d := _tile(Vector2(gap.x * 3, 0), tile, "a hole")
+	var d := _mask_tile(Vector2(xs[3], top), tile, "Invert")
 	d.shape = SoftMask.MaskShape.ELLIPSE
 	d.invert = true
-	d.inset = 22.0
-	_swatch(d, tile, cool[0], warm[0])
+	d.inset = 58.0
 
-	var e := _tile(Vector2(0, gap.y), tile, "a picture")
+	# The star is square, so its tiles are too
+	var square := Vector2(tile.y, tile.y)
+	var e := _mask_tile(Vector2(xs[0] + (tile.x - square.x) * 0.5, low), square, "Picture")
 	e.shape = SoftMask.MaskShape.NONE
 	e.texture = _star
 	e.channel = SoftMask.MaskChannel.ALPHA
-	_swatch(e, tile, warm[0], cool[0])
 
-	var f := _tile(Vector2(gap.x, gap.y), tile, "the same picture, blurred")
+	var f := _mask_tile(Vector2(xs[1] + (tile.x - square.x) * 0.5, low), square, "Picture, blurred")
 	f.shape = SoftMask.MaskShape.NONE
 	f.texture = _star
-	f.texture_blur = 18.0
-	_swatch(f, tile, warm[0], cool[0])
+	f.channel = SoftMask.MaskChannel.ALPHA
+	f.texture_blur = 16.0
 
-	var g := _tile(Vector2(gap.x * 2, gap.y), tile, "two masks, one inside the other")
-	g.radius = 24.0
-	_swatch(g, tile, cool[1], warm[1])
-	var inside := SoftMask.new()
-	inside.position = Vector2(60, -30)
-	inside.size = Vector2(190, 190)
-	inside.shape = SoftMask.MaskShape.ELLIPSE
-	g.add_child(inside)
-	var inside_fill := ColorRect.new()
-	inside_fill.color = Color(1, 1, 1, 0.92)
-	inside_fill.size = Vector2(190, 190)
-	inside.add_child(inside_fill)
+	# Two masks, one inside the other: the inner one is an ellipse that reaches past the outer one, and the outer one cuts it
+	var g := SoftMask.new()
+	g.position = Vector2(xs[2], low)
+	g.size = tile
+	g.radius = 18.0
+	g.edge_blur = 22.0
+	_body.add_child(g)
+	_stripes(g, Rect2(Vector2.ZERO, tile))
+	var inner := SoftMask.new()
+	inner.shape = SoftMask.MaskShape.ELLIPSE
+	inner.position = Vector2(60, 26)
+	inner.size = Vector2(250, 250)
+	g.add_child(inner)
+	var pink := ColorRect.new()
+	pink.color = PINK
+	pink.size = inner.size
+	inner.add_child(pink)
+	_soft_mask_words(inner, inner.size, 86.0)
+	_caption("Nested", Vector2(xs[2] - 20.0, low + tile.y + 12.0), tile.x + 40.0, 21.0)
 
-	# Smaller than its cell and set in the middle of it, because turning a panel makes its corners stand out past its own
-	# rectangle and they would otherwise come down over the caption
-	var turned_size := Vector2(180, 110)
-	var h := _tile(Vector2(gap.x * 3, gap.y), tile, "turned, and still one pixel")
-	h.position += (tile - turned_size) * 0.5
-	h.size = turned_size
-	h.radius = 30.0
-	h.pivot_offset = turned_size * 0.5
-	h.rotation_degrees = -14.0
-	_swatch(h, turned_size, cool[0], warm[1])
-
-	var scroll := _tile(Vector2(0, gap.y * 2), Vector2(470, 150), "a list that fades out at its edges")
-	scroll.radius = 12.0
-	scroll.edge_blur = 34.0
-	var rows := VBoxContainer.new()
-	rows.size = Vector2(440, 150)
-	# Indented, so the blurred left edge falls in the margin and not over the first letter
-	rows.position = Vector2(18, -16)
-	scroll.add_child(rows)
-	for i in 6:
-		var row := MsdfText.new()
-		row.font = _ui
-		row.text = "Row %d   —   masks cut anything under them" % (i + 1)
-		row.font_size = 19.0
-		row.size = Vector2(440, 28)
-		row.autowrap = false
-		rows.add_child(row)
-
-	# A spotlight: a dark sheet with an elliptical hole in it, laid over a picture. The picture is a child of the page and not
-	# of the mask, so the mask cuts the sheet alone and leaves the picture whole.
-	var spot_at := Vector2(530, gap.y * 2)
-	var spot_size := Vector2(470, 150)
-	var under := Control.new()
-	under.position = spot_at
-	under.size = spot_size
-	_body.add_child(under)
-	_swatch(under, spot_size, warm[0], cool[1])
-
-	var spot := _tile(spot_at, spot_size, "a hole over a picture lets the clicks through too")
-	spot.shape = SoftMask.MaskShape.ELLIPSE
-	spot.invert = true
-	spot.inset = 40.0
-	var scrim := ColorRect.new()
-	scrim.color = Color(0.02, 0.02, 0.04, 0.86)
-	scrim.size = spot_size
-	spot.add_child(scrim)
+	var h := _mask_tile(Vector2(xs[3], low), tile, "Turned")
+	h.radius = 40.0
+	h.pivot_offset = tile * 0.5
+	h.rotation_degrees = -5.0
 
 func _page_liquid_glass() -> void:
-	# The scenery runs up past the top of the page, because the glass bends what is above it as well as behind it
-	var back := TextureRect.new()
-	back.texture = _scenery
-	back.position = Vector2(0, -24)
-	back.size = Vector2(1050, 668)
-	back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	back.stretch_mode = TextureRect.STRETCH_SCALE
-	_body.add_child(back)
+	# Behind the glass: stripes, four circles and two lines of big type, so every bend has something to show
+	_stripes(_body, Rect2(0, 0, 1280, 720), Color(0.20, 0.80, 0.97), Color(0.36, 0.30, 0.93), Vector2(-0.55, 0.55))
+	_circle(Vector2(140, 150), 165.0, Color(0.97, 0.36, 0.45))
+	_circle(Vector2(1090, 96), 170.0, Color(0.16, 0.13, 0.55))
+	_circle(Vector2(540, 410), 122.0, Color(1.0, 0.82, 0.25))
+	_circle(Vector2(1166, 606), 180.0, Color(0.24, 0.85, 0.68))
+	_text("at any size", _title, 150.0, Vector2(500, 150), Vector2(900, 200))
+	_text("SOFT MASK SOFT MASK", _title, 150.0, Vector2(-60, 470), Vector2(1600, 200), INK)
 
 	var card := LiquidGlass.new()
-	card.position = Vector2(60, 90)
-	card.size = Vector2(360, 230)
+	card.position = Vector2(96, 136)
+	card.size = Vector2(448, 352)
 	card.radius = 44.0
-	card.bevel = 40.0
-	card.refraction = 60.0
-	card.tint = Color(1, 1, 1, 0.06)
+	card.bevel = 44.0
+	card.refraction = 36.0
+	card.blur = 2.0
+	card.tint = Color(1, 1, 1, 0.08)
 	_body.add_child(card)
+	# A mask of the same shape over the card, so what is written on it is cut to the glass
 	var card_mask := SoftMask.new()
 	card_mask.position = card.position
 	card_mask.size = card.size
 	card_mask.radius = 44.0
 	_body.add_child(card_mask)
-	var heading := MsdfText.new()
-	heading.font = _ui
-	heading.text = "Liquid glass"
-	heading.font_size = 38.0
-	heading.position = Vector2(28, 28)
-	heading.size = Vector2(320, 60)
-	heading.autowrap = false
-	card_mask.add_child(heading)
-	var body := MsdfText.new()
-	body.font = _ui
-	body.text = "It bends the screen behind it at the edges, so it needs no picture to point at."
-	body.font_size = 19.0
-	body.color = Color(1, 1, 1, 0.82)
-	body.position = Vector2(28, 90)
-	body.size = Vector2(300, 120)
-	card_mask.add_child(body)
+	_text("Liquid Glass", _title, 46.0, Vector2(40, 64), Vector2(400, 70), Color.WHITE, card_mask)
+	var line := _text("가장자리에서 뒤 배경이 휘고,\n빛이 테두리에 맺힙니다.", _title, 25.0, Vector2(40, 150), Vector2(380, 100),
+			Color(1, 1, 1, 0.92), card_mask)
+	line.line_spacing = 4.0
 
 	var lens := LiquidGlass.new()
-	lens.position = Vector2(470, 110)
-	lens.size = Vector2(210, 210)
+	lens.position = Vector2(752, 96)
+	lens.size = Vector2(352, 352)
 	lens.radius = LiquidGlass.PILL
-	lens.bevel = 100.0
-	lens.refraction = 110.0
-	lens.dispersion = 0.5
+	lens.bevel = 170.0
+	lens.refraction = 70.0
+	lens.blur = 2.2
+	lens.dispersion = 0.35
+	lens.tint = Color(1, 1, 1, 0.06)
 	_body.add_child(lens)
-	_label("a lens, with the colours split", Vector2(470, 332), 15.0)
 
 	var frosted := LiquidGlass.new()
-	frosted.position = Vector2(730, 90)
-	frosted.size = Vector2(250, 92)
+	frosted.position = Vector2(96, 548)
+	frosted.size = Vector2(448, 104)
 	frosted.radius = LiquidGlass.PILL
-	frosted.bevel = 40.0
-	frosted.refraction = 26.0
-	frosted.blur = 3.2
-	frosted.tint = Color(1, 1, 1, 0.14)
+	frosted.bevel = 44.0
+	frosted.refraction = 30.0
+	frosted.blur = 4.0
+	frosted.tint = Color(1, 1, 1, 0.16)
 	_body.add_child(frosted)
-	_label("frosted", Vector2(730, 192), 15.0)
+	var word := _text("Frosted", _title, 40.0, frosted.position + Vector2(0, 24), Vector2(448, 60))
+	word.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
+	var marks := ["★", "♥", "♪"]
 	for i in 3:
 		var button := LiquidGlass.new()
-		button.position = Vector2(730.0 + float(i) * 88.0, 224.0)
-		button.size = Vector2(76, 76)
+		button.position = Vector2(612.0 + float(i) * 152.0, 540.0)
+		button.size = Vector2(120, 120)
 		button.radius = LiquidGlass.PILL
-		button.bevel = 34.0
-		button.refraction = 52.0
+		button.bevel = 56.0
+		button.refraction = 30.0
+		button.blur = 1.6
 		button.dispersion = 0.25
+		button.tint = Color(1, 1, 1, 0.1)
 		_body.add_child(button)
-	_label("round glass buttons", Vector2(730, 312), 15.0)
-
-	_label("The card has a Soft Mask of the same shape over it, so its text is cut to the glass.", Vector2(60, 370), 17.0)
+		var mark := _text(marks[i], _title, 58.0, button.position + Vector2(0, 26), Vector2(120, 80))
+		mark.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func _page_msdf_text() -> void:
-	var big := MsdfText.new()
-	big.font = _title
-	big.text = "Victory"
-	big.font_size = 128.0
-	big.position = Vector2(0, 0)
-	big.size = Vector2(700, 170)
-	big.autowrap = false
-	_body.add_child(big)
-	_label("one font, baked once, sharp at any size", Vector2(0, 150), 15.0)
+	var headline := _text("Sharp at any size", _display, 124.0, Vector2(0, 30), Vector2(1280, 170), YELLOW)
+	headline.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	headline.outline_width = 8.0
+	headline.outline_color = INK
+	headline.shadow_color = PINK
+	headline.shadow_offset = Vector2(0, 10)
+	headline.shadow_spread = 4.0
+	headline.shadow_blur = 0.0
 
-	var sizes := [10, 14, 18, 24, 32]
-	var x := 0.0
-	for px: int in sizes:
-		var node := MsdfText.new()
-		node.font = _ui
-		node.text = "%dpx Sphinx" % px
-		node.font_size = float(px)
-		node.position = Vector2(x, 200)
-		node.size = Vector2(240, 70)
-		node.autowrap = false
-		_body.add_child(node)
-		x += float(px) * 6.2
-	_label("small sizes", Vector2(0, 274), 15.0)
+	var y := 226.0
+	for px: float in [14.0, 20.0, 28.0, 40.0]:
+		_text("%d px  Quick fox 다람쥐 0123" % int(px), _title, px, Vector2(34, y), Vector2(640, px * 1.6))
+		y += px * 1.25 + 12.0
+	_tag_line("Not baked: each letter is made the first time it is drawn", Vector2(34, 408))
+	_text("★ → ① é ß Ж Ω ♥ ♪ カナ 한글", _title, 38.0, Vector2(34, 436), Vector2(640, 60), MINT)
 
-	var scaled := MsdfText.new()
-	scaled.font = _ui
-	scaled.text = "scaled 8x"
-	scaled.font_size = 16.0
-	scaled.position = Vector2(0, 320)
-	scaled.size = Vector2(200, 40)
-	scaled.autowrap = false
-	scaled.scale = Vector2(8, 8)
-	_body.add_child(scaled)
+	var outlined := _text("Outline", _display, 64.0, Vector2(40, 510), Vector2(300, 90))
+	outlined.outline_width = 8.0
+	outlined.outline_color = PINK
+	var shadowed := _text("Shadow", _display, 64.0, Vector2(330, 510), Vector2(300, 90))
+	shadowed.shadow_color = MINT
+	shadowed.shadow_offset = Vector2(5, 7)
+	shadowed.shadow_spread = 2.0
+	shadowed.shadow_blur = 1.0
+	var tilted := _text("<i>Turned text stays sharp</i>", _title, 40.0, Vector2(90, 584), Vector2(560, 60), YELLOW)
+	tilted.pivot_offset = Vector2(0, 30)
+	tilted.rotation_degrees = 7.0
 
-	var builtin := Label.new()
-	builtin.text = "scaled 8x"
-	builtin.add_theme_font_size_override("font_size", 16)
-	builtin.position = Vector2(0, 450)
-	builtin.scale = Vector2(8, 8)
-	_body.add_child(builtin)
-	# Below the scaled Label, which is 16 px over eight and so runs to about y 605
-	_label("MSDF Text at 16 px, scaled eight times, and Godot's own Label the same way", Vector2(0, 622), 16.0)
+	# The same letters at 28 px, scaled four times: Godot's Label enlarges a picture of them, MSDF Text draws them again
+	var face: FontFile = load(LEVEL_UP)
+	var baseline := 150.0
+	var tile := Vector2(280, 184)
+	var left := _panel(Rect2(Vector2(668, 228), tile))
+	left.clip_contents = true
+	var label := Label.new()
+	label.text = "Rag"
+	label.add_theme_font_override("font", face)
+	label.add_theme_font_size_override("font_size", 28)
+	label.scale = Vector2(4, 4)
+	label.position = Vector2(28, baseline - face.get_ascent(28) * 4.0)
+	left.add_child(label)
+	_caption("Label, scaled 4x", Vector2(668, 424), tile.x, 21.0)
 
-	var outlined := MsdfText.new()
-	outlined.font = _display
-	outlined.text = "Outline"
-	outlined.font_size = 78.0
-	outlined.outline_width = 7.0
-	outlined.outline_color = Color(0.06, 0.07, 0.12)
-	outlined.position = Vector2(620, 180)
-	outlined.size = Vector2(400, 110)
-	outlined.autowrap = false
-	_body.add_child(outlined)
+	var right := _panel(Rect2(Vector2(968, 228), tile))
+	right.clip_contents = true
+	var scaled := _text("Rag", _title, 28.0, Vector2(28, baseline - face.get_ascent(28) * 4.0), Vector2(120, 50),
+			Color.WHITE, right)
+	scaled.scale = Vector2(4, 4)
+	_caption("MSDF Text, scaled 4x", Vector2(968, 424), tile.x, 21.0)
 
-	var shadowed := MsdfText.new()
-	shadowed.font = _display
-	shadowed.text = "Shadow"
-	shadowed.font_size = 78.0
-	shadowed.shadow_color = Color(0.95, 0.25, 0.45, 0.95)
-	shadowed.shadow_offset = Vector2(0, 10)
-	shadowed.shadow_blur = 5.0
-	shadowed.position = Vector2(620, 300)
-	shadowed.size = Vector2(400, 110)
-	shadowed.autowrap = false
-	_body.add_child(shadowed)
-
-	var turned := MsdfText.new()
-	turned.font = _display
-	turned.text = "Turned"
-	turned.font_size = 70.0
-	turned.outline_width = 5.0
-	turned.outline_color = Color(0.2, 0.9, 0.8)
-	turned.position = Vector2(620, 430)
-	turned.size = Vector2(400, 110)
-	turned.autowrap = false
-	turned.pivot_offset = Vector2(150, 50)
-	turned.rotation_degrees = -8.0
-	_body.add_child(turned)
+	# Korean is set with the word kept whole; break_anywhere lets a line end between any two syllables instead
+	var body := "한국어 문장은 어절에서도 글자 사이에서도 줄을 바꿀 수 있습니다."
+	var low := Vector2(280, 172)
+	for i in 2:
+		var at := Vector2(668.0 + float(i) * 300.0, 500.0)
+		_panel(Rect2(at, low))
+		var wrap := _text(body, _title, 25.0, at + Vector2(24, 20), Vector2(low.x - 44.0, low.y - 30.0))
+		wrap.autowrap = true
+		wrap.break_anywhere = i == 1
+		wrap.line_spacing = 2.0
+		_caption("Line break: word" if i == 0 else "Line break: anywhere", Vector2(at.x, 680), low.x, 21.0)
 
 func _page_rich_text() -> void:
-	var lines := [
-		"<b>Bold</b>, <i>italic</i>, <u>underlined</u>, <s>struck</s>",
-		"<color=#3ddbb4>coloured</color>, <#ffb340>short form</color>, <alpha=#80>half there</alpha>",
-		"<size=42>big</size> next to <size=60%>small</size> in one line",
-		"Costs <sprite=coin> 400, deals <sprite=gem> 12, heals <sprite=heart> 3",
-		"A sprite can take the colour of the text: <color=#ff5577>pink <sprite name=\"heart\" tint=1></color>",
-		"See <link=burn><color=#5bc8ff><u>Burn</u></color></link> and <link=frost><color=#5bc8ff><u>Frost</u></color></link>",
-		"A tag that is not known, like <notatag>, is shown as it is",
+	var rows := [
+		["<b>  <i>  <u>  <s>", "Plain <b>Bold</b> <i>Italic</i> <u>Under</u> <s>Strike</s>"],
+		["<color=#3ddbb4>  <#ffd23f>  <alpha=#60>",
+				"<color=#3ddbb4>Mint</color> <#ffd23f>Gold</color> <#ffa53a>Orange</color> <alpha=#60>Faint</alpha>"],
+		["<size=150%>  <size=-16>  <size=60>", "Base <size=150%>150%</size> <size=-16>-16</size> <size=60>60</size>"],
 	]
-	var y := 0.0
-	for body: String in lines:
-		var node := MsdfText.new()
-		node.font = _ui
-		node.text = body
-		node.font_size = 30.0
-		node.sprites = _icons
-		node.position = Vector2(0, y)
-		node.size = Vector2(900, 54)
-		node.autowrap = false
-		_body.add_child(node)
-		y += 58.0
-	var links := MsdfLinks.new()
-	links.size = Vector2(900, 54)
-	var host := _body.get_child(5) as MsdfText
-	host.mouse_filter = Control.MOUSE_FILTER_PASS
-	host.add_child(links)
-	var answer := _label("click a link", Vector2(0, y + 40.0), 22.0)
-	links.clicked.connect(func(id: String) -> void: answer.text = "clicked: %s" % id)
+	var y := 46.0
+	for row: Array in rows:
+		_tag_line(row[0], Vector2(48, y))
+		var sample := _text(row[1], _ui, 38.0, Vector2(48, y + 28.0), Vector2(600, 90))
+		sample.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+		y += 128.0
+	_tag_line("Tags inside tags, over a line break", Vector2(48, y))
+	var nested := _text("공격력 <color=#ff4a5e><size=+8>+250</size></color> 증가, <u>3턴 동안 <#ffd23f>치명타 확률</color></u> 두 배",
+			_title, 34.0, Vector2(48, y + 30.0), Vector2(560, 110))
+	nested.autowrap = true
+	var all := _text("One <i>material</i> for <u><color=#3ddbb4>all of it</color></u>", _display, 46.0,
+			Vector2(48, y + 146.0), Vector2(640, 80))
+	all.outline_width = 5.0
+	all.outline_color = PINK
 
+	var tile := Vector2(560, 248)
+	_panel(Rect2(Vector2(680, 40), tile))
+	var costs := _text("Costs <sprite=coin> 400\nDeals <sprite=gem> 12   Heals <sprite=heart> 3", _ui, 42.0,
+			Vector2(712, 82), Vector2(520, 180))
+	costs.sprites = _icons
+	costs.line_spacing = 14.0
+	_caption("<sprite>: pictures in the line, in the same draw call", Vector2(680, 300), tile.x, 21.0)
+
+	_panel(Rect2(Vector2(680, 372), tile))
 	var style := MsdfStyle.new()
 	style.name = &"Damage"
 	style.opening = "<b><color=#ff4a5e><size=+14>"
 	var sheet := MsdfStyleSheet.new()
 	sheet.styles = [style]
-	var styled := MsdfText.new()
-	styled.font = _ui
-	styled.style_sheet = sheet
-	styled.text = "A style sheet: deals <style=Damage>120</style> damage"
-	styled.font_size = 30.0
-	styled.position = Vector2(0, y + 90.0)
-	styled.size = Vector2(900, 54)
-	styled.autowrap = false
-	_body.add_child(styled)
+	var links := _text("See <link=burn><color=#5bc8ff><u>Burn</u></color></link> and " +
+			"<link=frost><color=#5bc8ff><u>Frost</u></color></link>\nDeals <style=Damage>120</style> damage", _ui, 42.0,
+			Vector2(712, 408), Vector2(520, 150))
+	links.style_sheet = sheet
+	links.line_spacing = 10.0
+	links.mouse_filter = Control.MOUSE_FILTER_PASS
+	var clicks := MsdfLinks.new()
+	clicks.size = links.size
+	links.add_child(clicks)
+	var answer := _text("click a link", _title, 20.0, Vector2(712, 566), Vector2(400, 36), LAVENDER)
+	clicks.clicked.connect(func(id: String) -> void: answer.text = "clicked: %s" % id)
+	_caption("<link> to click, <style> from a style sheet", Vector2(680, 632), tile.x, 21.0)
 
 func _page_world() -> void:
+	var heading := _text("One text for every script", _title, 58.0, Vector2(0, 22), Vector2(1280, 80), YELLOW)
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
 	var rows := [
-		{"font": _arabic, "text": "اللغة العربية تتصل حروفها", "note": "Arabic: the letters join"},
-		{"font": _arabic, "text": "رقم 2024 في جملة عربية", "note": "Arabic with digits, put in the right order"},
-		{"font": _thai, "text": "ภาษาไทยมีวรรณยุกต์", "note": "Thai: the marks sit where the font puts them"},
-		{"font": _ui, "text": "한국어 줄바꿈은 낱말을 지킵니다", "note": "Korean"},
-		{"font": _ui, "text": "日本語のテキストも折り返します", "note": "Japanese"},
-		{"font": _ui, "text": "Ελληνικά, Русский, Українська", "note": "Greek and Cyrillic"},
+		{"note": "Arabic: letters join, marks sit on them, right to left", "font": _arabic, "px": 44.0,
+				"text": "كَتَبَ الطَّالِبُ الدَّرْسَ", "right": true},
+		{"note": "Numbers and brackets inside Arabic", "font": _arabic, "px": 40.0,
+				"text": "السعر 250 ريال (خصم 20%)", "right": true},
+		{"note": "Hebrew from the fallback, in a left to right line", "font": _title, "px": 40.0,
+				"text": "The word שָׁלוֹם means peace.", "right": false},
+		{"note": "Thai: marks stack, and lines break between words", "font": _thai, "px": 44.0,
+				"text": "น้ำใจภาษาไทยที่สุด", "right": false},
+		{"note": "Cyrillic and Greek, kerned", "font": _ui, "px": 38.0,
+				"text": "Съешь же ещё этих булок · Γειά σου", "right": false},
 	]
-	var y := 0.0
+	var y := 112.0
 	for row: Dictionary in rows:
-		var node := MsdfText.new()
-		node.font = row["font"]
-		node.text = row["text"]
-		node.font_size = 40.0
-		node.position = Vector2(0, y)
-		node.size = Vector2(620, 60)
-		node.autowrap = false
-		_body.add_child(node)
-		_label(row["note"], Vector2(650, y + 12.0), 16.0)
-		y += 76.0
+		_tag_line(row["note"], Vector2(28, y), 18.0)
+		var line := _text(row["text"], row["font"], row["px"], Vector2(28, y + 22.0), Vector2(620, 72))
+		if row["right"]:
+			line.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		y += 118.0
 
-	var mixed := MsdfText.new()
-	mixed.font = _arabic
-	mixed.text = "A Hebrew word שלום inside an English line"
-	mixed.font_size = 34.0
-	mixed.position = Vector2(0, y + 20.0)
-	mixed.size = Vector2(900, 60)
-	mixed.autowrap = false
-	_body.add_child(mixed)
-	_label("Godot orders the two directions; this node only draws the result", Vector2(0, y + 68.0), 16.0)
-
-	var rtl := MsdfText.new()
-	rtl.font = _arabic
-	rtl.text = "تبدأ من اليمين"
-	rtl.font_size = 34.0
-	rtl.writing_direction = MsdfText.Writing.RTL
-	rtl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	rtl.position = Vector2(0, y + 110.0)
-	rtl.size = Vector2(620, 60)
-	rtl.autowrap = false
-	_body.add_child(rtl)
-	_label("the same line set to run from the right", Vector2(650, y + 122.0), 16.0)
+	_panel(Rect2(Vector2(736, 112), Vector2(448, 420)))
+	var japanese := _text("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。" +
+			"何でも薄暗いじめじめした所で「ニャーニャー」泣いていた事だけは記憶している。",
+			_ui, 30.0, Vector2(764, 140), Vector2(392, 370))
+	japanese.autowrap = true
+	japanese.language = "ja"
+	japanese.line_spacing = 8.0
+	japanese.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_caption("Japanese: no line starts with 。 or 」", Vector2(736, 546), 448.0, 20.0)
+	var korean := _text("Korean words stay whole · 한국어 어절은 통째로", _title, 30.0, Vector2(760, 600), Vector2(400, 100),
+			MINT)
+	korean.autowrap = true
+	korean.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 func _page_effects() -> void:
 	var rows := [
-		{"effect": MsdfText.Effect.AURORA, "glow": 0.0, "text": "aurora", "note": "aurora, filling the letters"},
-		{"effect": MsdfText.Effect.AURORA, "glow": 14.0, "text": "aurora", "note": "aurora with a glow"},
-		{"effect": MsdfText.Effect.HOLOGRAM, "glow": 0.0, "text": "hologram", "note": "hologram, filling the letters"},
-		{"effect": MsdfText.Effect.HOLOGRAM, "glow": 14.0, "text": "hologram", "note": "hologram with a glow"},
+		{"effect": MsdfText.Effect.AURORA, "word": "AURORA", "small": "오로라", "outline": 0.0},
+		{"effect": MsdfText.Effect.HOLOGRAM, "word": "HOLOGRAM", "small": "홀로그램", "outline": 2.0},
 	]
-	var y := 0.0
-	for row: Dictionary in rows:
-		var node := MsdfText.new()
-		node.font = _display
-		node.text = row["text"]
-		node.font_size = 86.0
-		node.effect = row["effect"]
-		node.glow_width = row["glow"]
-		node.glow_strength = 0.85
-		node.position = Vector2(0, y)
-		node.size = Vector2(620, 120)
-		node.autowrap = false
-		_body.add_child(node)
-		_label(row["note"], Vector2(640, y + 46.0), 17.0)
-		y += 128.0
+	for i in rows.size():
+		var row: Dictionary = rows[i]
+		var top := 16.0 + float(i) * 356.0
+		_panel(Rect2(Vector2(32, top), Vector2(1216, 332)), Color(0.04, 0.045, 0.08), 30)
+		var word := _text(row["word"], _display, 150.0, Vector2(32, top + 40.0), Vector2(1216, 190))
+		word.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		word.effect = row["effect"]
+		word.glow_width = 16.0
+		word.glow_strength = 0.9
+		word.outline_width = row["outline"]
+		word.outline_color = Color(0.3, 0.5, 1.0)
+		var small := _text(row["small"], _display, 64.0, Vector2(32, top + 216.0), Vector2(1216, 90))
+		small.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		small.effect = row["effect"]
+		small.glow_width = 10.0
+		small.glow_strength = 0.9
 
-	var with_outline := MsdfText.new()
-	with_outline.font = _display
-	with_outline.text = "and still outlined"
-	with_outline.font_size = 58.0
-	with_outline.effect = MsdfText.Effect.AURORA
-	with_outline.glow_width = 8.0
-	with_outline.outline_width = 5.0
-	with_outline.outline_color = Color(0.05, 0.06, 0.1)
-	with_outline.position = Vector2(0, y + 10.0)
-	with_outline.size = Vector2(900, 90)
-	with_outline.autowrap = false
-	_body.add_child(with_outline)
+## The same two letters at 272 px four ways: three with Godot's own Label, and one with MSDF Text. The picture this page makes
+## is cut to its top 384 rows.
+func _page_compare_text() -> void:
+	var face: FontFile = load(LEVEL_UP)
+	# Godot's own MSDF: the same face with the switch turned on and Godot's defaults left as they are (48 px, range 16)
+	var godot_msdf := face.duplicate() as FontFile
+	godot_msdf.multichannel_signed_distance_field = true
+	var px := 272.0
+	var tile := Vector2(290, 300)
+	var baseline := 262.0
+	var names := ["Label, 68 px scaled 4x", "Label at 272 px", "Label, Godot's MSDF", "MSDF Text"]
+	for i in 4:
+		var at := Vector2(24.0 + float(i) * 312.0, 18.0)
+		var panel := _panel(Rect2(at, tile), PANEL, 6)
+		panel.clip_contents = true
+		var top := baseline - face.get_ascent(int(px))
+		match i:
+			0:
+				var small := Label.new()
+				small.text = "Rk"
+				small.add_theme_font_override("font", face)
+				small.add_theme_font_size_override("font_size", int(px / 4.0))
+				small.scale = Vector2(4, 4)
+				small.position = Vector2(14, baseline - face.get_ascent(int(px / 4.0)) * 4.0)
+				panel.add_child(small)
+			1, 2:
+				var big := Label.new()
+				big.text = "Rk"
+				big.add_theme_font_override("font", face if i == 1 else godot_msdf)
+				big.add_theme_font_size_override("font_size", int(px))
+				big.position = Vector2(14, top)
+				panel.add_child(big)
+			_:
+				_text("Rk", _title, px, Vector2(14, top), Vector2(400, 360), Color.WHITE, panel)
+		var name := _text(names[i], _title, 22.0, Vector2(at.x, 334), Vector2(tile.x, 36))
+		name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+## What Godot can cut a control to on its own, next to SoftMask: clip_contents on a Control, and clip_children on a Panel with
+## rounded corners. Every cell holds the same stripes and words, larger than the cell, so the cut is what shows.
+func _page_compare_masks() -> void:
+	var columns := ["clip_contents", "clip_children", "SoftMask"]
+	var rows := ["Rounded corners", "Soft edge", "Turned", "A hole"]
+	var cell := Vector2(300, 128)
+	var x0 := 296.0
+	var y0 := 78.0
+	var step := Vector2(324, 160)
+	for c in columns.size():
+		var name := _text(columns[c], _title, 26.0, Vector2(x0 + float(c) * step.x, 22.0), Vector2(cell.x, 40))
+		name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	for r in rows.size():
+		var y := y0 + float(r) * step.y
+		var label := _text(rows[r], _title, 24.0, Vector2(28, y + cell.y * 0.5 - 18.0), Vector2(250, 40), LAVENDER)
+		label.rich_text = false
+		for c in columns.size():
+			var at := Vector2(x0 + float(c) * step.x, y)
+			var host := _compare_host(columns[c], rows[r], at, cell)
+			if host == null:
+				var nope := _text("no way to do this", _title, 21.0, at + Vector2(0, cell.y * 0.5 - 16.0),
+						Vector2(cell.x, 36), Color(LAVENDER, 0.55))
+				nope.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				continue
+			# What goes inside: wider and taller than the cell on every side
+			var spill := Vector2(36, 30)
+			_stripes(host, Rect2(-spill, cell + spill * 2.0))
+			var words := _text("SOFT MASK", _display, 66.0, Vector2(-spill.x, cell.y * 0.5 - 46.0),
+					Vector2(cell.x + spill.x * 2.0, 100), Color.WHITE, host)
+			words.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			words.outline_width = 4.5
+			words.outline_color = INK
+
+## The node that does the cutting in one cell, or null where that way of cutting cannot do what the row asks.
+func _compare_host(kind: String, row: String, at: Vector2, cell: Vector2) -> Control:
+	var radius := 40.0
+	var host: Control
+	match kind:
+		"clip_contents":
+			if row == "A hole":
+				return null
+			# clip_contents only ever cuts to the rectangle: no corners, no soft edge
+			host = Control.new()
+			host.clip_contents = true
+		"clip_children":
+			# A Panel draws the shape, and clip_children keeps its children inside what it drew. The softest edge a StyleBoxFlat
+			# can give is its antialiasing width, which stops at 10 px. A hole is a frame with no middle: hard edged, and only
+			# the shapes a StyleBoxFlat can draw.
+			var panel := Panel.new()
+			var box := StyleBoxFlat.new()
+			box.bg_color = Color.WHITE
+			box.set_corner_radius_all(int(radius))
+			box.anti_aliasing = true
+			if row == "Soft edge":
+				box.anti_aliasing_size = 10.0
+			elif row == "A hole":
+				box.draw_center = false
+				box.border_color = Color.WHITE
+				box.set_border_width_all(30)
+				box.set_corner_radius_all(64)
+			panel.add_theme_stylebox_override("panel", box)
+			panel.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+			host = panel
+		_:
+			var mask := SoftMask.new()
+			mask.radius = radius
+			if row == "Soft edge":
+				mask.edge_blur = 30.0
+			host = mask
+	host.position = at
+	host.size = cell
+	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if row == "Turned":
+		host.pivot_offset = cell * 0.5
+		host.rotation_degrees = -8.0
+	_body.add_child(host)
+	if kind == "SoftMask" and row == "A hole":
+		# An inverted ellipse inside the rounded mask: the outer one keeps the cell, the inner one cuts the hole, softly
+		var hole := SoftMask.new()
+		hole.shape = SoftMask.MaskShape.ELLIPSE
+		hole.invert = true
+		hole.inset = 26.0
+		hole.edge_blur = 12.0
+		hole.size = cell
+		hole.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		host.add_child(hole)
+		return hole
+	return host

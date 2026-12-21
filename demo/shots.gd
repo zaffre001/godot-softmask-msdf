@@ -8,7 +8,10 @@
 # one pixel of fade the screen gave it, and a README, which shows it smaller still, has nothing left to shrink.
 extends Node
 
-const NAMES := ["softmask", "liquid-glass", "msdf-text", "rich-text", "world", "effects"]
+const NAMES := ["softmask", "liquid-glass", "msdf-text", "rich-text", "world", "effects", "comparison-text",
+		"comparison-masks"]
+## Pictures that are only the top part of their page, as a share of its height
+const CROPS := {"comparison-text": 384.0 / 720.0}
 
 var _demo: Control
 var _out := "docs"
@@ -23,8 +26,10 @@ func _ready() -> void:
 	at = args.find("-w")
 	if at >= 0 and at + 1 < args.size():
 		_width = int(args[at + 1])
+	DirAccess.make_dir_recursive_absolute(_out)
 	_demo = (load("res://demo/demo.tscn") as PackedScene).instantiate()
 	add_child(_demo)
+	_demo.call("show_nav", false)
 	await _take_all()
 	get_tree().quit()
 
@@ -35,6 +40,8 @@ func _take_all() -> void:
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		var img := get_viewport().get_texture().get_image()
+		if CROPS.has(NAMES[i]):
+			img = img.get_region(Rect2i(0, 0, img.get_width(), int(round(img.get_height() * CROPS[NAMES[i]]))))
 		if _width > 0 and img.get_width() > _width:
 			img.resize(_width, img.get_height() * _width / img.get_width(), Image.INTERPOLATE_LANCZOS)
 		var path := "%s/%s.png" % [_out, NAMES[i]]
