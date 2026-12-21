@@ -33,6 +33,11 @@ const BOLD_GROWTH := 0.035
 ## msdf_text.gdshaderinc). It leaves them 1/512 of a pixel of precision, and a text must not go on for half of this both to
 ## the right and down: any letter that far out is taken for a bold one.
 const BOLD_SHIFT := 16384.0
+## What the shader takes for the instance uniforms of a text that was sent none (see msdf_text.gdshaderinc): the outline and
+## shadow of a text as it is made, in a font at its defaults. So a text left at those sends nothing.
+const UNSENT_SHAPE := Vector4(16.0, 2.24, 0.0, 0.0)
+const UNSENT_OUTLINE := Color(0.0, 0.0, 0.0, 1.0)
+const UNSENT_BLUR := 2.0
 const WORD_JOINER := "\u2060"
 ## Whole Hangul syllables and letters written on their own, as a class of a regular expression (see _is_hangul).
 const HANGUL := "[\\x{AC00}-\\x{D7A3}\\x{3131}-\\x{318E}]"
@@ -175,7 +180,10 @@ enum Writing {
 		glow_strength = clampf(value, 0.0, 2.0)
 		_mark_dirty()
 
-static var _live: Array[MsdfText] = []
+## The texts in the tree. The values mean nothing: it is a dictionary so that a text can leave without a search for it.
+static var _live: Dictionary = {}
+## How often every text was told to build again. A text that was out of the tree then finds out when it comes back.
+static var _refreshes := 0
 ## A Hangul letter followed by another, made the first time Korean is kept whole.
 static var _hangul_pair: RegEx = null
 ## The texts in the tree that have a light effect, so the clock reaches their materials without a look at every text.
@@ -193,10 +201,11 @@ static var effect_time: float = 0.0:
 		_send_effect_time()
 
 var _dirty := true
-# The style changed since the last build, so the material, the instance uniforms and the look of plain text are worked out
-# again
+var _refresh_seen := _refreshes
+# The style changed since the text was last drawn, so the material and the instance uniforms are worked out again
 var _style_due := true
-# The style of text outside any tag, and how it looks
+# The style of text outside any tag, and how it looks. Made for the first text that is not drawn a line at a time, as most
+# are; no look says that they are out of date
 var _base_style: Dictionary = {}
 var _base_look: Look = null
 ## The last set of numbers warned about, so one text does not warn on every build.
@@ -226,7 +235,9 @@ var _para: TextParagraph = null
 # The size the last build laid the text out in
 var _built_for := Vector2(-1.0, -1.0)
 # What the rendering server and the material were last given, so they are sent again only when they change
-var _sent_values: Array = []
+var _sent_shape := UNSENT_SHAPE
+var _sent_outline := UNSENT_OUTLINE
+var _sent_blur := UNSENT_BLUR
 var _material_inputs: Array = []
 var _text_size := Vector2.ZERO
 var _link_rects: Dictionary = {}
@@ -236,14 +247,14 @@ func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 func _enter_tree() -> void:
-	if not _live.has(self):
-		_live.append(self)
-	_update_clock()
-	_mark_dirty()
-
-func _ready() -> void:
-	# Godot turns processing on for every node with a _process; only a light effect needs the clock
-	_update_clock()
+	_live[self] = true
+	if effect != Effect.NONE:
+		_update_clock()
+	if _refresh_seen != _refreshes:
+		_refresh_seen = _refreshes
+		_mark_dirty()
+	elif not _dirty and _outgrown():
+		_mark_layout_dirty()
 
 func _exit_tree() -> void:
 	_live.erase(self)
@@ -251,22 +262,34 @@ func _exit_tree() -> void:
 	Materials.sweep()
 
 func _notification(what: int) -> void:
-	# A new size moves the letters only where the lines are broken or aligned by it. A wrapped text that grows taller to
-	# hold its lines is not laid out a second time.
-	if what == NOTIFICATION_RESIZED and not _dirty:
-		var wider := not is_equal_approx(size.x, _built_for.x)
-		var taller := not is_equal_approx(size.y, _built_for.y)
-		if wider and (autowrap or horizontal_alignment in [HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT]):
-			_mark_layout_dirty()
-		elif taller and vertical_alignment in [VERTICAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_BOTTOM]:
-			_mark_layout_dirty()
+	if what == NOTIFICATION_INTERNAL_PROCESS:
+		# The first text to run in a frame moves the clock for all of them. If the game set effect_time this frame, that
+		# stands
+		if _clock_frame != Engine.get_process_frames():
+			effect_time += get_process_delta_time()
+		return
+	if what == NOTIFICATION_RESIZED and not _dirty and _outgrown():
+		_mark_layout_dirty()
+
+## Whether the size of the node has changed since the last build in a way that moves letters, which it does only where the
+## lines are broken or aligned by it. A wrapped text that grows taller to hold its lines is not laid out a second time.
+## Godot tells a node of a new size only inside the tree.
+func _outgrown() -> bool:
+	if size == _built_for:
+		return false
+	if not is_equal_approx(size.x, _built_for.x) and (autowrap
+			or horizontal_alignment in [HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT]):
+		return true
+	return not is_equal_approx(size.y, _built_for.y) \
+			and vertical_alignment in [VERTICAL_ALIGNMENT_CENTER, VERTICAL_ALIGNMENT_BOTTOM]
 
 func _mark_dirty() -> void:
 	_style_due = true
+	_base_look = null
 	_mark_layout_dirty()
 
 ## For a change that only moves the letters, such as new words: the material, the outline and how a run of plain text looks
-## stay as the last build left them.
+## stay as they are.
 func _mark_layout_dirty() -> void:
 	_dirty = true
 	update_minimum_size()
@@ -275,14 +298,22 @@ func _mark_layout_dirty() -> void:
 ## For what is drawn only by the shader: the outline, and how far the shadow spreads and blurs. Nothing is laid out again,
 ## so these can be animated every frame.
 func _restyle() -> void:
+	# If it is to be drawn first anyway, that sees to it. So a text that is being made does this once
+	if not _style_due:
+		_send_style()
+
+func _send_style() -> void:
+	_style_due = false
 	_report_reach()
 	_sync_material()
 	_sync_instance_values()
 
 ## Builds every text again. Call it after changing a style sheet or a sprite sheet while texts are shown.
 static func refresh_all() -> void:
-	for node in _live:
+	_refreshes += 1
+	for node: Variant in _live:
 		if is_instance_valid(node):
+			node._refresh_seen = _refreshes
 			node._mark_dirty()
 
 ## Only a text with a light effect processes, to move the clock, and not in the editor, where the effects hold still.
@@ -292,12 +323,7 @@ func _update_clock() -> void:
 		_clocked[self] = true
 	else:
 		_clocked.erase(self)
-	set_process(clocked and not Engine.is_editor_hint())
-
-func _process(delta: float) -> void:
-	# The first text to run in a frame moves the clock for all of them. If the game set effect_time this frame, that stands
-	if _clock_frame != Engine.get_process_frames():
-		effect_time += delta
+	set_process_internal(clocked and not Engine.is_editor_hint())
 
 ## Hands the clock to the material of every text with an effect, once each: the material it draws with, which a soft mask
 ## may have swapped for a copy of its own, and the one this addon made, which later copies are taken from.
@@ -317,6 +343,8 @@ func _get_minimum_size() -> Vector2:
 func _draw() -> void:
 	if _dirty:
 		_build()
+	if _style_due or Engine.is_editor_hint():
+		_send_style()
 	# Textured rectangles, the draw command of the letters of Godot's own labels, which it batches across nodes; a mesh it
 	# never batches. They are marked as a distance field, as the text server marks the ones it draws: a rectangle that is
 	# marked and one that is not cannot share a batch, and without the mark Godot reads the atlas as colours, which it
@@ -328,13 +356,12 @@ func _draw() -> void:
 		_draw_pieces(item, false)
 	elif not _line_starts.is_empty():
 		var ts := TextServerManager.get_primary_interface()
-		var shadow := _base_look.shadow
-		if shadow.a > 0.0:
-			shadow.a = -shadow.a
+		var shadow := Color(shadow_color, -shadow_color.a * color.a)
+		if shadow.a < 0.0:
 			for line in _line_starts.size():
 				ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line] + shadow_offset, -1.0, -1.0, shadow)
 		for line in _line_starts.size():
-			ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line], -1.0, -1.0, _base_look.face)
+			ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line], -1.0, -1.0, color)
 	if _rects.is_empty():
 		return
 	# An italic letter is leaned by a transform, which Godot keeps with each rectangle without breaking the batch
@@ -398,19 +425,19 @@ func _draw_pieces(item: RID, shadows: bool) -> void:
 
 ## The size the text takes, after the last build.
 func get_text_size() -> Vector2:
-	if _dirty:
+	if _dirty or _outgrown():
 		_build()
 	return _text_size
 
 ## Where a link is on this node, as a list of rectangles. Empty when there is no such link.
 func get_link_rects(id: String) -> Array:
-	if _dirty:
+	if _dirty or _outgrown():
 		_build()
 	return _link_rects.get(id, [])
 
 ## The id of the link under a point in the local space of this node, or "" when there is none.
 func link_at(point: Vector2) -> String:
-	if _dirty:
+	if _dirty or _outgrown():
 		_build()
 	for id: String in _link_rects:
 		for rect: Rect2 in _link_rects[id]:
@@ -430,7 +457,7 @@ func _drawn_glow() -> float:
 
 ## Warns when an effect asks to go further than the font can, once per set of numbers rather than once per build.
 func _report_reach() -> void:
-	if font == null:
+	if font == null or (outline_width <= 0.0 and shadow_color.a <= 0.0 and effect == Effect.NONE):
 		_warned = ""
 		return
 	var reach := font.reach(font_size)
@@ -483,17 +510,20 @@ func _tell_parents() -> void:
 func _sync_instance_values() -> void:
 	var texels := float(font.pixel_range) if font != null else float(MsdfFont.DEFAULT_PIXEL_RANGE)
 	var size_texels := float(font.msdf_size) if font != null else float(MsdfFont.DEFAULT_MSDF_SIZE)
-	var values := [Vector4(texels, BOLD_GROWTH * size_texels, maxf(outline_width, 0.0), maxf(shadow_spread, 0.0)),
-			Vector4(outline_color.r, outline_color.g, outline_color.b, outline_color.a), maxf(shadow_blur, 0.0)]
+	var shape := Vector4(texels, BOLD_GROWTH * size_texels, outline_width, shadow_spread)
 	# The server keeps them, through changes of material too. In the editor they are always sent, so that a value typed
 	# into the inspector's Instance Shader Parameters is written over, as it has always been.
-	if values == _sent_values and not Engine.is_editor_hint():
-		return
-	_sent_values = values
-	var item := get_canvas_item()
-	RenderingServer.canvas_item_set_instance_shader_parameter(item, "msdf_shape", values[0])
-	RenderingServer.canvas_item_set_instance_shader_parameter(item, "msdf_outline_color", values[1])
-	RenderingServer.canvas_item_set_instance_shader_parameter(item, "msdf_shadow_blur", values[2])
+	var always := Engine.is_editor_hint()
+	if always or shape != _sent_shape:
+		_sent_shape = shape
+		RenderingServer.canvas_item_set_instance_shader_parameter(get_canvas_item(), "msdf_shape", shape)
+	if always or outline_color != _sent_outline:
+		_sent_outline = outline_color
+		RenderingServer.canvas_item_set_instance_shader_parameter(get_canvas_item(), "msdf_outline_color",
+				Vector4(outline_color.r, outline_color.g, outline_color.b, outline_color.a))
+	if always or shadow_blur != _sent_blur:
+		_sent_blur = shadow_blur
+		RenderingServer.canvas_item_set_instance_shader_parameter(get_canvas_item(), "msdf_shadow_blur", shadow_blur)
 
 func _build() -> void:
 	_dirty = false
@@ -512,15 +542,7 @@ func _build() -> void:
 		_bitmap_atlases.clear()
 	_link_rects.clear()
 	_text_size = Vector2.ZERO
-	if _style_due or Engine.is_editor_hint():
-		_style_due = false
-		_report_reach()
-		_sync_material()
-		_sync_instance_values()
-		_base_style = Tags.default_style(font_size, color)
-		_base_look = _look_of(_base_style)
-		_base_style["look"] = _base_look
-	if font == null:
+	if font == null or text.is_empty():
 		return
 	var base_font := font.get_font()
 	if base_font == null:
@@ -549,6 +571,10 @@ func _build() -> void:
 	# no work for each letter here, when the source font has all of it
 	var plain := not rich_text or not text.contains("<")
 	var by_line := plain and not text.is_empty() and font._holds_on_first_page(text)
+	if not by_line and _base_look == null:
+		_base_style = Tags.default_style(font_size, color)
+		_base_look = _look_of(_base_style)
+		_base_style["look"] = _base_look
 	if by_line:
 		para.add_string(_join_hangul(text) if keep_words else text, base_font, int(roundf(font_size)), language)
 	elif plain:

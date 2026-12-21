@@ -63,6 +63,7 @@ func _run_all() -> void:
 	await _test_many_letters_still_batch()
 	await _test_modulate_fades_everything()
 	await _test_outline_changes_without_layout()
+	await _test_making_a_text()
 	await _test_text_changes_in_place()
 	await _test_text_is_masked()
 	await _test_effect_clock()
@@ -553,11 +554,11 @@ func _test_glow_stays_inside_the_range() -> void:
 	var still := MsdfText.new()
 	still.text = "O"
 	_stage.add_child(still)
-	var kept_clock := node.is_processing()
+	var kept_clock := node.is_processing_internal()
 	node.effect = MsdfText.Effect.NONE
-	_check("text: only a text with a light effect runs every frame", kept_clock and not node.is_processing()
-			and not still.is_processing(), "effect %s, after %s, none %s" % [kept_clock, node.is_processing(),
-			still.is_processing()])
+	_check("text: only a text with a light effect runs every frame", kept_clock and not node.is_processing_internal()
+			and not still.is_processing_internal() and not still.is_processing(), "effect %s, after %s, none %s" % [
+			kept_clock, node.is_processing_internal(), still.is_processing_internal()])
 
 func _test_text_outline_and_shadow() -> void:
 	_clear()
@@ -988,6 +989,65 @@ func _test_lines_draw_like_letters_in_a_mask() -> void:
 	_check("mask + text: bold and italic words the text server draws are cut and lit like single letters",
 			worst <= 16 and off < 200 and _ink(pictures[0], Rect2i(60, 40, 700, 300)) > 5000,
 			"differ by up to %d, %d by more than 4" % [worst, off])
+
+## A text that is made does its work once, when it is first drawn, and sends only what differs from what the shader takes for a
+## text that sent nothing. One that leaves the tree and comes back does none, unless all were told to build again.
+func _test_making_a_text() -> void:
+	_clear()
+	var plain := _text("HHH", Vector2(40, 40), 60.0, Vector2(300, 90))
+	var styled := MsdfText.new()
+	styled.outline_color = Color(1, 0, 0)
+	styled.size = Vector2(300, 90)
+	styled.shadow_blur = 0.5
+	styled.font = plain.font
+	styled.font_size = 60.0
+	styled.color = Color(0, 0, 1)
+	styled.outline_width = 5.0
+	styled.text = "HHH"
+	styled.position = Vector2(40, 200)
+	_stage.add_child(styled)
+	var img := await _render()
+	var red := _count_colour(img, Rect2i(30, 190, 320, 110), Color(1, 0, 0))
+	var blue := _count_colour(img, Rect2i(30, 190, 320, 110), Color(0, 0, 1))
+	_check("text: what was set before a text was in the tree is drawn", red > 500 and blue > 500, "red=%d blue=%d" % [red, blue])
+	var item := plain.get_canvas_item()
+	var unset: Array = []
+	for uniform in ["msdf_shape", "msdf_outline_color", "msdf_shadow_blur"]:
+		unset.append(RenderingServer.canvas_item_get_instance_shader_parameter_default_value(item, uniform))
+	var black := MsdfText.UNSENT_OUTLINE
+	_check("text: the shader's own outline and shadow are those of a new text", unset[0] == MsdfText.UNSENT_SHAPE
+			and unset[1] == Vector4(black.r, black.g, black.b, black.a) and unset[2] == MsdfText.UNSENT_BLUR
+			and plain.shadow_blur == MsdfText.UNSENT_BLUR and plain.outline_color == black, str(unset))
+	styled.outline_width = 0.0
+	img = await _render()
+	red = _count_colour(img, Rect2i(30, 190, 320, 110), Color(1, 0, 0))
+	_check("text: and an outline can be taken away again", red == 0, "red=%d" % red)
+
+	_stage.remove_child(styled)
+	_stage.add_child(styled)
+	var kept: bool = not styled.get("_dirty")
+	img = await _render()
+	blue = _count_colour(img, Rect2i(30, 190, 320, 110), Color(0, 0, 1))
+	_stage.remove_child(styled)
+	MsdfText.refresh_all()
+	_stage.add_child(styled)
+	# The style is worked out again only when the text is drawn, so that it is due says the text was told
+	_check("text: a text that comes back to the tree is not laid out again, unless all were to be", kept and blue > 500
+			and styled.get("_style_due"), "kept %s, blue %d, told %s" % [kept, blue, styled.get("_style_due")])
+	var wrapped := MsdfText.new()
+	wrapped.font = plain.font
+	wrapped.text = "one two three four five six"
+	wrapped.font_size = 40.0
+	wrapped.size = Vector2(400, 90)
+	var wide := wrapped.get_text_size()
+	wrapped.size = Vector2(150, 90)
+	var narrow := wrapped.get_text_size()
+	_stage.add_child(wrapped)
+	await _render()
+	_check("text: a text sized outside the tree wraps at its new width", narrow.y > wide.y and wide.x > narrow.x
+			and wrapped.get_text_size() == narrow, "%s, then %s" % [wide, narrow])
+	plain.text = ""
+	_check("text: an empty text takes no room", plain.get_text_size() == Vector2.ZERO, str(plain.get_text_size()))
 
 ## A text remembers what its tags mean while only its words change, and must forget it when its own look does.
 func _test_tags_follow_the_node() -> void:

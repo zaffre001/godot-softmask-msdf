@@ -43,7 +43,7 @@ uniform float msdf_effect_time = 0.0;
 instance uniform vec4 msdf_shape = vec4(16.0, 2.24, 0.0, 0.0);
 instance uniform vec4 msdf_outline_color = vec4(0.0, 0.0, 0.0, 1.0);
 // How soft the shadow is, in local pixels
-instance uniform float msdf_shadow_blur = 0.0;
+instance uniform float msdf_shadow_blur = 2.0;
 
 varying vec4 zf_shape;
 varying vec4 zf_outline_color;

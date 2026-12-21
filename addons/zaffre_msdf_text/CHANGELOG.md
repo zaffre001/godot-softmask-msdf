@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.10
+
+- A new text is drawn sooner. On Compatibility, 1,000 short texts take 88 to 91 ms from making them to their first frame,
+  where 0.1.9 took 157 to 162, in three runs of each side by side; `Label`s took 100 to 110. With outlines it is 84 to 98
+  ms, from 153 to 187, and 133 to 146 for `Label`s. A text no longer works out its material and its outline again for every
+  property that is set, but once, when it is first drawn, and it sends the rendering server only what differs from the
+  shader's defaults. Entering the tree no longer lays it out again or searches a list of all texts, and an empty text is
+  not laid out at all.
+- A text that leaves the tree and comes back is not laid out again, unless its size changed or `MsdfText.refresh_all` was
+  called meanwhile.
+- `material` is set when a text is first drawn. It was set as soon as the text was laid out, which could be before it was in
+  the tree.
+- `get_text_size`, `get_link_rects` and `link_at` answer for the node's present size outside the tree too. They answered for
+  the size before it.
+- The clock of the light effects runs on internal processing rather than `_process`. A script that extends `MsdfText` can
+  have a `_process` of its own, which was turned off before.
+- Everything is drawn as before: 58 texts of every kind and the demo pages came out the same as in 0.1.9, pixel by pixel,
+  apart from the light effects, which move.
+
 ## 0.1.9
 
 - A change of text is much faster. 1,000 short texts that each got a new text every frame took 91 to 102 ms of the main
