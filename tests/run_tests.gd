@@ -44,6 +44,7 @@ func _run_all() -> void:
 	await _test_text_is_crisp()
 	await _test_text_scales_without_blurring()
 	await _test_edge_keeps_its_greys()
+	await _test_edge_is_as_wide_at_every_angle()
 	await _test_glow_stays_inside_the_range()
 	await _test_text_outline_and_shadow()
 	await _test_rich_text()
@@ -99,6 +100,22 @@ func _greys(img: Image, box: Rect2i) -> int:
 			if v > 20 and v < 240:
 				seen[v] = true
 	return seen.size()
+
+## How much part-lit grey a picture carries. An edge that fades over w pixels along a perimeter of P pixels contributes
+## (2/3)*w*P, so between two pictures of the same shape this measures the width of the fade and nothing else. Needs a black
+## background, or the clear colour swamps it.
+func _grey_mass(img: Image) -> float:
+	var flat := Image.new()
+	flat.copy_from(img)
+	flat.convert(Image.FORMAT_RGBA8)
+	var data := flat.get_data()
+	var total := 0.0
+	var i := 0
+	while i < data.size():
+		var v := float(data[i]) / 255.0
+		total += 4.0 * v * (1.0 - v)
+		i += 4
+	return total
 
 func _font(path: String, pixel_range: int = 16) -> MsdfFont:
 	var f := MsdfFont.new()
@@ -416,6 +433,37 @@ func _test_edge_keeps_its_greys() -> void:
 
 ## A glow reaches from the outer edge of the outline, and the distance field is flat past its range: a glow that asks for
 ## more than the font carries used to fill its whole quad with light instead of fading. It is cut to what is there.
+## The fade at the edge of a letter has to be one screen pixel wide whichever way the edge runs. fwidth() is |dFdx| + |dFdy|,
+## which is one pixel across an upright edge but 1.41 across a diagonal one, so text drawn with it has crisp stems and soft
+## curves and reads as hazy. A rectangle keeps its perimeter when it is turned, so the grey it carries is the width of the
+## fade alone, and two angles have to come out alike. 0, 45 and 90 degrees are left out: there the edge runs along a line of
+## pixels or along their diagonal, so it meets the grid at one phase the whole way and carries its own amount of grey.
+func _test_edge_is_as_wide_at_every_angle() -> void:
+	var was := Color(0.04, 0.04, 0.06, 1.0)
+	RenderingServer.set_default_clear_color(Color(0, 0, 0, 1))
+	var font := _font("res://demo/fonts/Inter-Regular.otf", 8)
+	var mass := {}
+	for degrees in [5.0, 40.0]:
+		_clear()
+		var node := MsdfText.new()
+		node.font = font
+		node.text = "I"
+		node.font_size = 240.0
+		node.size = Vector2(400, 400)
+		node.autowrap = false
+		node.position = Vector2(-200, -200)
+		var pivot := Node2D.new()
+		pivot.position = Vector2(640, 360)
+		pivot.rotation_degrees = degrees
+		pivot.add_child(node)
+		_stage.add_child(pivot)
+		mass[degrees] = _grey_mass(await _render("edge_at_%d_deg" % int(degrees)))
+	RenderingServer.set_default_clear_color(was)
+	var ratio: float = mass[40.0] / maxf(mass[5.0], 1.0)
+	# Measured: 1.27 with fwidth (361 against 284), 0.99 with the length of the gradient (258 against 260)
+	_check("text: the edge fades over the same width at any angle", absf(ratio - 1.0) < 0.10,
+			"a stem at 40 deg carries %.0f of grey against %.0f at 5 deg, a ratio of %.2f" % [mass[40.0], mass[5.0], ratio])
+
 func _test_glow_stays_inside_the_range() -> void:
 	_clear()
 	var node := MsdfText.new()

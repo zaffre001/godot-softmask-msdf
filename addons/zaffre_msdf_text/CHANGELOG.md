@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- The edge of a letter now fades over one screen pixel whichever way it runs. It was measured with `fwidth`, which is
+  |dFdx| + |dFdy|: one pixel across an upright edge but 1.41 across a diagonal one. Stems came out crisp and curves and
+  slopes came out soft, which read as a haze over the text. Measured on `WAV` at 300 px, the grey along the edge fell by
+  18% and the number of distinct greys rose from 45 to 69, with the weight of the letters unchanged.
+
 ## 0.1.1
 
 - A glow is cut to what the distance field carries. A glow starts at the outer edge of the outline, and past the range the

@@ -106,8 +106,11 @@ void fragment() {
 	vec4 sampled = texture(TEXTURE, UV);
 	// Signed distance to the edge of the letter, in local pixels, positive inside
 	float sd = (msdf_median(sampled) - 0.5) * zf_style.x;
-	// One pixel of the screen, in the same units, whatever the node is scaled or rotated to
-	float aa = max(fwidth(sd), 1e-4);
+	// One pixel of the screen, in the same units, whatever the node is scaled or rotated to. The length of the gradient,
+	// not fwidth: fwidth is |dFdx| + |dFdy|, which is one pixel across an upright edge but 1.41 across a diagonal one, so
+	// curves and slopes would fade over half a pixel more than they should and the text would look soft. This is what the
+	// soft mask shaders use as well.
+	float aa = max(length(vec2(dFdx(sd), dFdy(sd))), 1e-4);
 
 	vec4 result;
 	if (kind > 3.5) {

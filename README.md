@@ -234,7 +234,7 @@ Aurora has green, blue and violet bands that drift slowly. Hologram looks like a
 ## Test environment
 
 - Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
-- 68 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass, text crispness at 1x and 6x, outlines, shadows, rich text, bidirectional text, wrapping, inline pictures, links, style sheets, one mesh per atlas, text cut by a mask, and how many greys an edge keeps at a given distance range.
+- 69 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass, text crispness at 1x and 6x, outlines, shadows, rich text, bidirectional text, wrapping, inline pictures, links, style sheets, one mesh per atlas, text cut by a mask, how many greys an edge keeps at a given distance range, and that the edge fades over the same width at any angle.
 - The six demo pages come out the same on the three. Away from the animated light effects, no pixel differs by more than 13 of 255 on any channel, and none by more than 24. The light effects follow the clock, so two runs on one renderer already differ by more than that.
 - The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.
@@ -252,7 +252,7 @@ godot --path . --resolution 1280x720 --quit-after 400 res://demo/shots.tscn -- -
 godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 900 res://tests/run_tests.tscn
 ```
 
-The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. The demo builds every page in code and draws its own art, so the repository carries no binary pictures.
+The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. `demo/shots.tscn` writes the pictures above. The demo builds every page in code and draws its own art, so the repository carries no binary pictures.
 
 ## License
 
