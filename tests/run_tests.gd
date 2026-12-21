@@ -58,6 +58,7 @@ func _run_all() -> void:
 	await _test_many_letters_still_batch()
 	await _test_modulate_fades_everything()
 	await _test_outline_changes_without_layout()
+	await _test_text_changes_in_place()
 	await _test_text_is_masked()
 	await _test_effect_clock()
 
@@ -898,6 +899,64 @@ func _test_outline_changes_without_layout() -> void:
 	_check("text: its instance uniforms are not saved in the scene", saved.is_empty(), str(saved))
 	_check("text: a new outline colour and width show without laying the text out again",
 			not laid_out_again and green > 100 and red == 0, "laid out again=%s green=%d red=%d" % [laid_out_again, green, red])
+
+## A new text is laid out again and nothing else: it keeps the style, the material and the atlas it had. A centred text that
+## does not wrap is centred again when the node is resized, and what MsdfFont knows of its letters goes when it is set up
+## again.
+func _test_text_changes_in_place() -> void:
+	_clear()
+	var node := _text("H", Vector2(40, 40), 120.0, Vector2(300, 200))
+	node.color = Color(1, 0, 0)
+	await _render()
+	var used_material := node.material
+	node.text = "HH"
+	var img := await _render()
+	var red := _count_colour(img, Rect2i(40, 40, 300, 200), Color(1, 0, 0))
+	_check("text: a new text keeps its colour and its material", red > 1000 and node.material == used_material,
+			"red=%d same material=%s" % [red, node.material == used_material])
+	node.color = Color(0, 1, 0)
+	node.text = "H"
+	img = await _render()
+	var green := _count_colour(img, Rect2i(40, 40, 300, 200), Color(0, 1, 0))
+	red = _count_colour(img, Rect2i(40, 40, 300, 200), Color(1, 0, 0))
+	_check("text: a new colour shows with a new text", green > 1000 and red == 0, "green=%d red=%d" % [green, red])
+
+	node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	node.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	var before := _quad_middle(node)
+	node.size = Vector2(500, 300)
+	var after := _quad_middle(node)
+	_check("text: a centred text that does not wrap is centred again when the node grows",
+			is_equal_approx(after.x - before.x, 100.0) and is_equal_approx(after.y - before.y, 100.0),
+			"moved %s" % str(after - before))
+
+	var font: MsdfFont = node.font
+	var atlas_before: RID = (node.get("_run_textures") as Array)[0]
+	var known_before: int = font._glyphs.size()
+	font.msdf_size = 48
+	var known_after: int = font._glyphs.size()
+	node.get_text_size()
+	var atlas_after: RID = (node.get("_run_textures") as Array)[0]
+	img = await _render()
+	green = _count_colour(img, Rect2i(40, 40, 500, 300), Color(0, 1, 0))
+	_check("text: a font set up again forgets its letters, and the text draws from the new atlas",
+			known_before > 0 and known_after == 0 and atlas_after.is_valid() and atlas_after != atlas_before and green > 1000,
+			"known %d then %d, atlas %s then %s, green=%d" % [known_before, known_after, atlas_before, atlas_after, green])
+
+func _count_colour(img: Image, box: Rect2i, want: Color) -> int:
+	var count := 0
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
+			var c := img.get_pixel(x, y)
+			if absf(c.r - want.r) < 0.3 and absf(c.g - want.g) < 0.3 and absf(c.b - want.b) < 0.3:
+				count += 1
+	return count
+
+## The middle of the first quad, as laid out now.
+func _quad_middle(node: MsdfText) -> Vector2:
+	node.get_text_size()
+	var corners: PackedVector2Array = (node.get("_points") as Array)[0]
+	return (corners[0] + corners[2]) * 0.5
 
 func _test_text_is_masked() -> void:
 	_clear()

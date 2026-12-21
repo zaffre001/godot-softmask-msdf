@@ -25,6 +25,9 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 	var base := default_style(base_size, base_color)
 	if not rich:
 		return [{"kind": KIND_TEXT, "text": text, "style": base}]
+	# Without a "<" there is nothing to read
+	if not text.contains("<"):
+		return [{"kind": KIND_TEXT, "text": text, "style": base}] if not text.is_empty() else []
 	var out: Array = []
 	var stack: Array[Dictionary] = [base]
 	var pending := ""
@@ -35,11 +38,15 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 	var style_closers: Array[String] = []
 
 	while at < length:
-		var ch := text[at]
-		if ch != "<":
-			pending += ch
-			at += 1
-			continue
+		# Everything up to the next "<" is text, taken in one piece
+		var tag := text.find("<", at)
+		if tag < 0:
+			pending += text.substr(at)
+			break
+		if tag > at:
+			pending += text.substr(at, tag - at)
+			at = tag
+		var ch := "<"
 		var close := text.find(">", at)
 		if close < 0:
 			pending += text.substr(at)

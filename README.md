@@ -238,7 +238,7 @@ Each letter is a four-point primitive, the draw command Godot batches for the le
 Anything else drawn between them, such as a panel's style box, starts a new call, as it does between `Label`s.
 
 - The outline and the shadow of each text are instance uniforms, so changing `outline_width`, `outline_color`, `shadow_spread` or `shadow_blur` lays nothing out again, and they can be animated every frame. They are set on the rendering server and are not saved in the scene; the inspector still lists them under Instance Shader Parameters, where a change is written over by the next build. Godot gives every node that has them 16 of the 65,536 slots in `rendering/limits/global_shader_variables/buffer_size`, so about 4,000 texts can exist at once, fewer when 3D nodes use instance uniforms too. Raise that setting for more.
-- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: 1.2 ms for 3,500 characters with a shadow, on the test machine. Laying it out again after a change of text takes longer, about 45 ms for the same text, and about 0.16 ms for a short line such as "Gold 1,250", six to seven times what a `Label` takes. For hundreds of texts that change every frame, `Label` is the cheaper node; see [Speed](#compared-with-godots-own-nodes).
+- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: about 1.5 ms for 3,500 characters with a shadow, on the test machine. Laying it out again after a change of text takes longer, about 25 ms for the same text, and about 0.1 ms for a short line such as "Gold 1,250", about four times what a `Label` takes. For hundreds of texts that change every frame, `Label` is the cheaper node; see [Speed](#compared-with-godots-own-nodes).
 
 ### Limits
 
@@ -294,12 +294,12 @@ Each panel holds a rectangle and a label. An outline splits a `Label` into two p
 |---|---|---|---|---|
 | Draw calls, outlined | 2,000 | 1 on Compatibility, 2,000 on Forward+ and Mobile | 2,000 | 1 |
 | Main thread, standing still, ms | under 0.2 | under 0.2 | under 0.2 | under 0.2 |
-| Main thread, moving, ms | 1.2 | 1.3 to 1.6 | 2.1 to 2.3 | 1.4 to 1.8 |
-| Main thread, a new text every frame, ms | 21 to 24 | 23 to 27 | 33 to 43 | 156 to 172 |
-| From making them to the first frame drawn, ms | 74 to 114 | 96 to 113 | 116 to 141 | 382 to 392 |
-| Render CPU, outlined, Compatibility, ms | 32.1 | 10.0 | 27.9 | 9.0 |
+| Main thread, moving, ms | 1.3 to 1.6 | 1.5 to 1.7 | 2.2 to 2.8 | 1.5 to 1.9 |
+| Main thread, a new text every frame, ms | 23 to 26 | 21 to 28 | 35 to 44 | 98 to 102 |
+| From making them to the first frame drawn, ms | 96 to 102 | 103 to 114 | 129 to 151 | 250 to 370 |
+| Render CPU, outlined, Compatibility, ms | 32.5 | 9.8 | 26.2 | 10.2 |
 
-Standing still or moving, the four cost the main thread about the same. Outlined, MSDF Text spends less of the rendering server's time than a `Label`, because it is one draw call where the `Label`s are two thousand. Where it is slow is a change of text: the layout is GDScript, about 0.16 ms for a short line, six to seven times a `Label`, and a new text takes about 0.4 ms to make and draw the first time. So for hundreds of numbers that change every frame, `Label` is the cheaper node; MSDF Text suits texts that change now and then, and costs nothing while they don't. The GPU was software, where a distance field costs more per pixel than a bitmap and an outlined MSDF Text costs no more than an outlined `Label`; those times say little about a real GPU.
+Standing still or moving, the four cost the main thread about the same. Outlined, MSDF Text spends less of the rendering server's time than a `Label`, because it is one draw call where the `Label`s are two thousand. Where it is slow is a change of text: the layout is GDScript, about 0.1 ms for a short line, about four times a `Label`, and a new text takes about 0.3 ms to make and draw the first time. So for hundreds of numbers that change every frame, `Label` is the cheaper node; MSDF Text suits texts that change now and then, and costs nothing while they don't. The GPU was software, where a distance field costs more per pixel than a bitmap and an outlined MSDF Text costs no more than an outlined `Label`; those times say little about a real GPU.
 
 Not measured: how far the drawn edges are from the outlines in the font, and speed on a real GPU. `tests/measure.gd` also times laying out and redrawing one long text on the CPU; [Draw calls](#draw-calls) gives the numbers.
 

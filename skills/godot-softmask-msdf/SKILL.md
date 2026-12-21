@@ -30,7 +30,7 @@ Read the reference that fits the task before writing code:
 
 **SoftMask instead of a `SubViewport` mask** when the content must stay in the same draw calls and keep its own input handling. A soft mask adds no viewport (only a blurred *picture* mask bakes a small one, once).
 
-**MsdfText instead of `Label` or `RichTextLabel`** when text is scaled up or animated in size, when many texts with different outlines and shadows should share one draw call (40 outlined `Label`s take 80 calls, 40 MsdfTexts in one `MsdfFont` take 1), or when text must be cut by a soft mask. Share one `MsdfFont` resource between texts that should batch. Keep `Label` for hundreds of texts that change every frame (timers, damage numbers): MsdfText lays text out in GDScript, about 0.16 ms for a short line, six to seven times a `Label`, while a text that does not change costs nothing per frame.
+**MsdfText instead of `Label` or `RichTextLabel`** when text is scaled up or animated in size, when many texts with different outlines and shadows should share one draw call (40 outlined `Label`s take 80 calls, 40 MsdfTexts in one `MsdfFont` take 1), or when text must be cut by a soft mask. Share one `MsdfFont` resource between texts that should batch. Keep `Label` for hundreds of texts that change every frame (timers, damage numbers): MsdfText lays text out in GDScript, about 0.1 ms for a short line, about four times a `Label`, while a text that does not change costs nothing per frame.
 
 **Keep `Label` / `RichTextLabel`** where the task needs what `MsdfText` lacks:
 - `LineEdit` / `TextEdit` behaviour, auto-sizing (`autowrap` + `fit_content`), ellipsis or page overflow

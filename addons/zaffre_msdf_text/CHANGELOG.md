@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.7
+
+- A new text is laid out faster. 1,000 short texts that each got a new text every frame took 156 to 172 ms of the main
+  thread on the test machine, and now take 98 to 102 ms, about four times what `Label`s take rather than six to seven; a
+  text of 3,500 characters with a shadow took 45 to 50 ms to lay out again, and now takes about 25. What the text server
+  says of each letter, its size, its place in the atlas and its offset, is kept on the `MsdfFont` and asked once, and is
+  forgotten when the font is set up again. A text keeps its paragraph from build to build. A text with no `<` is not
+  read for tags. A letter's corners are its glyph's, moved and leaned by one transform. A change of text, alignment,
+  wrapping or direction no longer works out the material, the instance uniforms or the look of untagged text again; a
+  change of font, size, colour or shadow still does. The quads drawn are the same as before in every case they were
+  compared in. Handing them to the rendering server takes a little longer, about 1.5 ms instead of 1.1 for the 3,500
+  characters measured side by side, most likely because the arrays of a text built in one pass lie further apart in
+  memory.
+- A text that does not wrap but is centred or right-aligned is aligned again when the node is resized, and so is one
+  centred or set at the bottom when it grows taller. It kept its old place until something else laid it out again. A
+  wrapped text that only grows taller is laid out again only when it is centred or set at the bottom.
+
 ## 0.1.6
 
 - Setting `MsdfText.effect_time` while the tree is paused moves the light effects, as the documentation said it would. The

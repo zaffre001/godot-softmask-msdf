@@ -46,9 +46,13 @@ const DEFAULT_ATLAS_SIZE := 1024
 		_invalidate()
 
 var _built: Font = null
+## What [MsdfText] has learnt of each letter it drew from this font, so that a new text asks the text server nothing it was
+## told before. A baked letter stays where it is in its atlas, so the answers hold until the font is set up again.
+var _glyphs: Dictionary = {}
 
 func _invalidate() -> void:
 	_built = null
+	_glyphs = {}
 	emit_changed()
 
 ## The font to hand to [TextParagraph], set up as a distance field. Built once and kept.
