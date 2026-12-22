@@ -103,18 +103,21 @@ void fragment() {
 
 The mask sees the `zf_mask_slots` uniform the file declares, and puts its slots on a copy of your material, one copy per pair of masks.
 
+- After changing a parameter of that material, or giving the node another one, call `mask.notify_material_changed(node)`, so the copy follows.
+- `duplicate()` on such a node takes the copy along, slots included: give the duplicate your own material again if it goes outside the mask. Nodes without a shader of their own need neither.
+
 ### Limits
 
 - Masks nest two deep, and 63 can be on at once. Past that a mask stays off and says so in the console.
 - Each item is cut on its own, so where an edge is half transparent an item lets the one behind it show through.
-- Godot asks only the node under the pointer whether a point is in it, never its parents, so `raycast_filter` covers the mask's own node. For children, call `mask.is_point_visible(point)` from their own `_has_point`, or put a `Control` with that check over them.
-- A `SubViewport` under a mask is not cut: it is drawn on its own and the mask never reaches inside it.
+- Godot asks only the node under the pointer whether a point is in it, never its parents, so `raycast_filter` covers the mask's own node. For children, call `mask.is_point_visible(get_global_transform() * point)` from their own `_has_point`, or put a `Control` with that check over them.
+- A `SubViewport` under a mask is not cut: it is drawn on its own and the mask never reaches inside it. The same goes for windows and popup menus, so the list of an `OptionButton` opens whole.
 
 ## MSDF Text
 
 ![Sharp at any size, outlined and shadowed, over four sizes from 14 to 40 px, a row of symbols and scripts, an outline, a shadow and turned text; on the right the word Rag scaled four times by Godot's Label and by MSDF Text, and Korean wrapped at words and anywhere](docs/msdf-text.png)
 
-1. Make an **MsdfFont** resource (**Create Resource > MsdfFont**) and point `source` at a ttf or otf.
+1. Make an **MsdfFont** resource (**Create Resource > MsdfFont**) and point `source` at a ttf or otf. A `FontVariation` or a `SystemFont` works too.
 2. Add an **MsdfText** node and give it the font.
 
 ```gdscript
@@ -178,7 +181,7 @@ The floor comes from the other side: the range has to cover the pixel the edge f
 | `<style=Damage>` | The tags of a style in the style sheet |
 
 - Anything else in angle brackets is shown as it is. Set `rich_text` to false for text that players type.
-- Bold and italic are made from the one baked font: the letters grow or lean. A font file of its own gives better shapes; use `fallbacks` or a second `MsdfFont` for that.
+- Bold and italic are made from the one baked font: the letters grow or lean. A font file of its own gives better shapes; use a second `MsdfFont` for that.
 
 ### The world's writing
 
@@ -209,8 +212,8 @@ text.add_child(links)
 
 - A picture is as tall as a capital letter, and its middle sits halfway up one; `scale` and `middle` of the sheet change that. It keeps its own colours, or takes the colour of the text with `tint=1`.
 - A text with a sheet draws with a material that also reads the sheet, so the pictures go in the batch of the text. One material per sheet.
-- `MsdfLinks` takes clicks only where a link is, so a text inside a button is still the button. `link_at(point)` finds the link under any point, and `get_link_rects(id)` says where a link is.
-- A style is opening tags and closing tags. Left empty, the closing tags are those of the opening ones. After changing a style sheet or a sprite sheet while texts are shown, call `MsdfText.refresh_all()`.
+- `MsdfLinks` takes clicks only where a link is, so a text inside a button is still the button. `link_at(point)` finds the link under any point, and `get_link_rects(id)` says where a link is. `hovered` gives the id of the link under the pointer, and `""` when the pointer leaves it. A picture inside a link is part of it.
+- A style is a name and the tags that open it, such as `<b><color=#ff4a5e>`. Inside other tags it adds to their look, `</style>` closes whatever it opened, and a style can use other styles, up to eight deep. After changing a style sheet or a sprite sheet while texts are shown, call `MsdfText.refresh_all()`.
 
 ### Light effects
 
@@ -307,8 +310,13 @@ Not measured: how far the drawn edges are from the outlines in the font, and spe
 ## Test environment
 
 - Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
-- 127 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, forty texts in ten outline styles in one draw call, and forty of every kind of tag, and still one when their letters would need more than one of Godot's atlas pages, a text without a light effect doing no work per frame, the light effects' clock moving with the tree, stopping while it is paused and taking a time set while paused, inside a mask too, modulate fading outlines and shadows with the face, outlines restyled without a new layout, instance uniforms kept out of saved scenes, text cut by a mask and keeping its outline there, how many greys an edge keeps at a given distance range, that the edge fades over the same width at any angle, that words come out the same whether the text server draws them a line at a time or this addon a letter at a time, in a mask and under a light effect too, and with letters from several fonts and atlas pages, joined Arabic ones among them, in no more draw calls, that a text that comes after others is drawn as if it were the first, that a bitmap font comes out as in a `Label`, that a tag follows its node when the colour or size of that changes, that letters keep their colours in a viewport with HDR 2D, and that a text draws what was set before it was in the tree, is not laid out again when it leaves the tree and comes back, and wraps at a width it was given outside it.
-- The nine demo pages come out the same on the three, with three exceptions. Elsewhere no pixel differs by more than 7 of 255 on any channel, apart from 7 single pixels on the edges of masks (up to 42). The light effects follow the clock, so two runs on one renderer already differ. Blurred glass differs on Forward+, by up to 87 of 255, inside the blurred panels and nowhere else: the blur reads the smaller mipmaps of the screen copy, and Forward+ makes those in its own way. Mobile matches Compatibility there to within 3. The batching page counts each renderer's own draw calls and names it, so its numbers and its last line differ; its texts match to within 2.
+- 156 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back:
+  - **Masks:** shapes, nesting, edge blur, picture masks sharp and blurred, hit testing. Masks that follow their parents when those move, a picture or an atlas region changed later, children that come and go, popup menus left whole, materials taken and given back, and parameters of your own shader handed on.
+  - **Glass:** bending, blur, a scaled panel, a panel under a moving camera, one over another, and one under a mask whose settings change.
+  - **Text:** crispness at 1x and 6x, square corners at 20x, the greys an edge keeps at a given distance range, an edge as wide at any angle, outlines, shadows and `modulate`, rich text and style sheets, pictures, links, bidirectional text, wrapping, Korean words kept whole, and colours in a viewport with HDR 2D. Bitmap fonts come out as in a `Label`, and a `FontVariation` and a `SystemFont` reach as far as their settings say.
+  - **The ways a text is drawn:** words come out the same whether the text server draws them a line at a time or this addon a letter at a time, in a mask, under a light effect, and with letters from several fonts and atlas pages. A text drawn after others looks as if it were the first.
+  - **Batching and upkeep:** forty texts in ten outline styles in one draw call, forty of every kind of tag too, and still one when their letters would need more than one of Godot's atlas pages. A text without a light effect does no work per frame, outlines are restyled without a new layout, instance uniforms stay out of saved scenes, unused materials are dropped, and the clock of the effects stops while the tree is paused.
+- The nine demo pages, drawn at 1600 x 900, come out the same on the three, with two exceptions. Elsewhere no pixel differs by more than 11 of 255 on any channel, apart from 7 single pixels on the edges of masks (up to 55); the light effects, at the same time on their clock, are within 2. Blurred glass differs on Forward+, by up to 89 of 255, inside the blurred panels and nowhere else: the blur reads the smaller mipmaps of the screen copy, and Forward+ makes those in its own way. Mobile matches Compatibility there to within 3. The batching page counts each renderer's own draw calls and names it, so its numbers and its last line differ; its texts match to within 2.
 - The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.
 - Draw calls, glyph cache memory and speed are measured against Godot's own nodes [above](#compared-with-godots-own-nodes), speed only on this software GPU; edge accuracy is not.
@@ -319,15 +327,15 @@ This repository is a Godot project with both addons inside. Open it in Godot to 
 
 ```bash
 godot --path . --headless --import
-godot --path . --resolution 1280x720 --quit-after 600 res://tests/run_tests.tscn
-godot --path . --resolution 1280x720 --quit-after 600 res://tests/run_tests.tscn -- --shots
+godot --path . --resolution 1280x720 --quit-after 3000 res://tests/run_tests.tscn
+godot --path . --resolution 1280x720 --quit-after 3000 res://tests/run_tests.tscn -- --shots
 godot --path . --resolution 3200x1800 --quit-after 600 res://demo/shots.tscn -- -o docs -w 1600
 godot --path . --resolution 1280x720 --quit-after 600 res://tests/measure.tscn
 godot --path . --resolution 1280x720 res://tests/benchmark.tscn -- --out benchmark.md
-godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 900 res://tests/run_tests.tscn
+godot --path . --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --quit-after 3000 res://tests/run_tests.tscn
 ```
 
-The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. It is run at twice the width it writes, and shrinks each picture to that width, so every pixel written holds four drawn samples; everything here is a shape or a distance field, so drawing larger really does add detail. `tests/measure.tscn` prints the numbers in the comparison. `tests/benchmark.tscn` makes the speed tables and also writes them as Markdown to `--out`; it takes a few minutes, and its times mean something only on the GPU they were taken on. The demo builds every page in code and draws its own art, so it needs no picture files.
+The project is set to Compatibility, so the last line is how the other renderers are tried (`mobile` for the third). The tests and the pictures draw for real and read the pixels back, so they need a display; `--headless` will not do. On a machine without one, `xvfb-run -a` works. The suite exits with 1 when a check fails or when it is stopped before its end, and `--shots` makes it write a picture per test to `user://test-shots`. `demo/shots.tscn` writes the pictures above. It is run at twice the width it writes, and shrinks each picture to that width, so every pixel written holds four drawn samples; everything here is a shape or a distance field, so drawing larger really does add detail. `tests/measure.tscn` prints the numbers in the comparison. `tests/benchmark.tscn` makes the speed tables and also writes them as Markdown to `--out`; it takes a few minutes, and its times mean something only on the GPU they were taken on. The demo builds every page in code and draws its own art, so it needs no picture files.
 
 ## License
 

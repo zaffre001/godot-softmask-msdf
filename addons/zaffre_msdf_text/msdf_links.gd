@@ -60,3 +60,9 @@ func _gui_input(event: InputEvent) -> void:
 		if id != _hovered:
 			_hovered = id
 			hovered.emit(id)
+
+func _notification(what: int) -> void:
+	# Off a link this node is not under the pointer for Godot, so no motion is sent to tell
+	if what == NOTIFICATION_MOUSE_EXIT and not _hovered.is_empty():
+		_hovered = ""
+		hovered.emit("")

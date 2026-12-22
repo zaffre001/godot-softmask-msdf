@@ -10,7 +10,7 @@ A resource that sets a font file up as a distance field. Make one with **Create 
 
 | Property | Type | Default | Does |
 |---|---|---|---|
-| `source` | `Font` | `null` | The ttf or otf. It is not changed; the settings go on a copy |
+| `source` | `Font` | `null` | A ttf or otf, or a `FontVariation` or `SystemFont`. It is not changed; the settings go on a copy |
 | `msdf_size` | `int` | `64` | Size in pixels the field is baked at. Larger keeps more of the shape of small, busy letters |
 | `pixel_range` | `int` | `16` | Width of the field in texels. Outlines, shadows and glows reach half of it |
 | `atlas_size` | `int` | `1024` | One atlas page of this size is made before any letter is baked. Godot's own pages are 8 x `msdf_size` (512 at the defaults) and hold 26 to 38 letters, and texts whose letters lie on two pages split their draw call at every change of page. 1024 holds 125 to 155 letters at range 16 and 73 at range 30, for 4 MB in memory and 4 MB on the GPU. 0 leaves the pages to Godot |
@@ -22,9 +22,9 @@ font.reach(font_size)           # how far an outline, shadow blur or glow can go
 font.distance_range(font_size)  # the whole range at that size, in pixels
 ```
 
-**The width limit.** `reach(font_size) == font_size * pixel_range / 2 / msdf_size`. With the defaults a 40 px text gets 5 px. Past it the effect is cut off silently: an outline looks clipped or square, a glow stops dead. `range_for(width, font_size)` gives the narrowest range that reaches that far; it goes to 64.
+**The width limit.** `reach(font_size) == font_size * pixel_range / 2 / msdf_size`. With the defaults a 40 px text gets 5 px. Past it the effect is cut back to the reach and the node warns once. `range_for(width, font_size)` gives the narrowest range that reaches that far; it goes to 64.
 
-A glow starts at the outer edge of the outline, so `outline_width + glow_width` is what has to fit. An effect that asks for more is cut back to what the font carries and the node warns once; before that was so, a glow past the range filled its whole quad with flat light.
+A glow starts at the outer edge of the outline, so `outline_width + glow_width` is what has to fit. 
 
 **What a wide range costs.** The field is 8 bits deep, so the whole range is kept in 255 steps, and an edge fades over about one pixel. `edge_step(font_size)` is how far one step moves the edge, and it is `reach * 2 / 255` whatever `msdf_size` is. Measured on an `O` at 110 px with `msdf_size` 64, counting part-lit levels along its left side:
 
@@ -117,17 +117,18 @@ links.hovered.connect(func(id: String) -> void: show_tip(id))
 text.add_child(links)
 ```
 
-`MsdfLinks` answers `_has_point` only where a link is, so clicks elsewhere go on to the parents and a text inside a button is still the button. It finds the text by being its child, or set `text_node`.
+`MsdfLinks` answers `_has_point` only where a link is, so clicks elsewhere go on to the parents and a text inside a button is still the button. `hovered` gives `""` when the pointer leaves a link. A picture inside a link is part of it. It finds the text by being its child, or set `text_node`.
 
 ```gdscript
 var style := MsdfStyle.new()
 style.name = &"Damage"
 style.opening = "<b><color=#ff4a5e><size=+14>"
-style.closing = ""           # empty closes the opening tags
 var styles := MsdfStyleSheet.new()
 styles.styles = [style]
 MsdfStyleSheet.default_sheet = styles    # or text.style_sheet = styles
 ```
+
+A style adds to the look of the tags around it, and a percentage in it counts from the `font_size` of the node. `</style>` closes everything the style opened. A style can use other styles, up to eight deep.
 
 After changing a shared sheet while texts are on screen, call `MsdfText.refresh_all()`.
 

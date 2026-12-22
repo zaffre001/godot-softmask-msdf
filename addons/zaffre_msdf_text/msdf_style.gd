@@ -13,8 +13,10 @@ extends Resource
 	set(value):
 		opening = value
 		emit_changed()
-## The tags that close it. Left empty, the tags that close [member opening] are used.
-@export var closing: String = "":
+## Not needed: [code]</style>[/code] ends everything that [member opening] started. It is kept so that sheets that have it still
+## load.
+## @deprecated
+@export_storage var closing: String = "":
 	set(value):
 		closing = value
 		emit_changed()

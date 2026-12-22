@@ -53,7 +53,7 @@ mask.add_child(panel)
 
 - **The shape comes from the mask's own rectangle.** Resize or move the `SoftMask` to change it. Children may extend past it; they are cut, not clipped.
 - **The mask draws nothing itself.** It is a bare `Control`. Give it a `Panel` or `ColorRect` child for a background.
-- **`raycast_filter` (on by default)** makes cut parts take no clicks — on the mask's own node. Godot never asks a parent whether a point is inside it, so for children call `mask.is_point_visible(point)` from their `_has_point`.
+- **`raycast_filter` (on by default)** makes cut parts take no clicks — on the mask's own node. Godot never asks a parent whether a point is inside it, so for children call `mask.is_point_visible(get_global_transform() * point)` from their `_has_point`.
 - **Never assign a material to a node to mask it.** The mask puts one on, and takes it back off when it leaves. Assigning one yourself makes the mask leave that node alone.
 
 ## MSDF Text in one minute
@@ -90,7 +90,8 @@ So **never raise `pixel_range` past what the effects on that font actually need*
 
 - **Text not cut by a soft mask.** The soft mask addon is missing, or its folder was renamed. `MsdfText` composes and caches its shader the first time it draws, so a project that is already running does not pick the addon up: restart it after adding the addon.
 - **A mask does nothing.** Masks nest two deep (the innermost two count), and 63 can be on at once. Past that `is_masking` is false and the console warns.
-- **A node under a mask is not cut.** It has a `ShaderMaterial` of its own, so the mask leaves it alone. Add the lines from `shaders/soft_mask.gdshaderinc` to that shader. A `SubViewport` under a mask is never cut.
+- **A node under a mask is not cut.** It has a `ShaderMaterial` of its own, so the mask leaves it alone. Add the lines from `shaders/soft_mask.gdshaderinc` to that shader. A `SubViewport`, a window or a popup menu under a mask is never cut.
+- **A changed shader parameter does not show under a mask.** The mask draws a node that has its own `ShaderMaterial` with a copy of it. Call `mask.notify_material_changed(node)` after the change.
 - **A half transparent edge shows what is behind it.** Each item is cut on its own, so items that overlap under a blurred edge show through each other.
 - **An outline or glow looks clipped or square.** It is past `font.reach(font_size)`. Raise `pixel_range`.
 - **Letters look soft at small sizes.** Raise `msdf_size` so a small busy letter keeps more of its shape, or use a bitmap-hinted font for body text.

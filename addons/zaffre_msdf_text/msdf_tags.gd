@@ -10,6 +10,8 @@ const KIND_SPRITE := 1
 const CLOSING := {"/b": true, "/i": true, "/u": true, "/s": true, "/color": true, "/alpha": true, "/size": true, "/link": true}
 ## How many tags one style remembers. A text that makes up a new colour every frame would fill the memory otherwise.
 const MOST_INNER := 32
+## How deep styles can use other styles. One that uses itself would go on for ever.
+const MOST_NESTED := 8
 
 ## The look of one run. Sizes are in pixels of the node. "inner" holds the styles that tags inside this one led to, by the
 ## tag, so a text whose words change but not its tags reads each tag once.
@@ -43,8 +45,9 @@ static func _enter(stack: Array[Dictionary], from: Dictionary, tag: String, styl
 
 ## Splits a text into runs. Returns [{kind, text/id, tint, style}]. The style of text outside any tag is [param base], one
 ## that [method default_style] made from the size and the colour; it may be kept and given again.
+## [param depth] counts the styles that this is read inside of.
 static func parse(text: String, base_size: float, base_color: Color, rich: bool, sheet: MsdfStyleSheet,
-		base: Dictionary = default_style(base_size, base_color)) -> Array:
+		base: Dictionary = default_style(base_size, base_color), depth := 0) -> Array:
 	if not rich:
 		return [{"kind": KIND_TEXT, "text": text, "style": base}]
 	# Without a "<" there is nothing to read
@@ -56,8 +59,8 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 	var at := 0
 	var length := text.length()
 	var noparse := false
-	# Closing tags a <style> opened, so that </style> can undo exactly what it did
-	var style_closers: Array[String] = []
+	# How many styles were on the stack at each <style>, so that </style> can undo exactly what it did
+	var style_depths := PackedInt32Array()
 
 	while at < length:
 		# Everything up to the next "<" is text, taken in one piece
@@ -141,29 +144,32 @@ static func parse(text: String, base_size: float, base_color: Color, rich: bool,
 				pending = ""
 				out.append(_sprite_run(body, style))
 			_ when lower.begins_with("style="):
-				var found: MsdfStyle = sheet.find(_unquote(body.substr(6))) if sheet != null else null
+				var found: MsdfStyle = sheet.find(_unquote(body.substr(6))) if sheet != null and depth < MOST_NESTED else null
 				if found == null:
 					handled = false
 				else:
 					_flush(out, pending, style)
 					pending = ""
-					var closing := found.closing if not found.closing.is_empty() else _closers_for(found.opening)
-					style_closers.append(closing)
+					style_depths.append(stack.size())
 					# The opening tags are read as if they stood here. The style sheet may change, so nothing is remembered
-					var inner := parse(found.opening + "x", style["size"], style["color"], true, sheet)
+					var inner := parse(found.opening + "x", base_size, base_color, true, sheet, _inside(style), depth + 1)
 					stack.append(_style_after(inner, style))
 			_ when lower == "/style":
 				_flush(out, pending, style)
 				pending = ""
-				if not style_closers.is_empty():
-					style_closers.resize(style_closers.size() - 1)
-				if stack.size() > 1:
+				if not style_depths.is_empty():
+					stack.resize(mini(stack.size(), style_depths[-1]))
+					style_depths.resize(style_depths.size() - 1)
+				elif stack.size() > 1:
 					stack.resize(stack.size() - 1)
 			_:
 				handled = false
-		if not handled:
-			pending += text.substr(at, close - at + 1)
-		at = close + 1
+		if handled:
+			at = close + 1
+		else:
+			# Not a tag, but one may start before the next ">", as in "3 < 4 <b>"
+			pending += ch
+			at += 1
 	_flush(out, pending, stack[stack.size() - 1])
 	return out
 
@@ -172,37 +178,9 @@ static func _flush(out: Array, pending: String, style: Dictionary) -> void:
 		return
 	out.append({"kind": KIND_TEXT, "text": pending, "style": style})
 
-## What a style's opening tags leave behind, worked out by reading them on their own.
+## What a style's opening tags leave behind: the look of the last of the text read after them.
 static func _style_after(runs: Array, from: Dictionary) -> Dictionary:
-	for run: Dictionary in runs:
-		if run["kind"] == KIND_TEXT:
-			var style := _inside(run["style"])
-			style["link"] = from["link"]
-			return style
-	return _inside(from)
-
-static func _closers_for(opening: String) -> String:
-	var names: Array[String] = []
-	var at := 0
-	while true:
-		var open := opening.find("<", at)
-		if open < 0:
-			break
-		var close := opening.find(">", open)
-		if close < 0:
-			break
-		var body := opening.substr(open + 1, close - open - 1)
-		var tag := body.split("=")[0].strip_edges().to_lower()
-		if body.begins_with("#"):
-			tag = "color"
-		if not tag.begins_with("/") and tag != "br" and tag != "noparse" and not tag.is_empty():
-			names.append(tag)
-		at = close + 1
-	names.reverse()
-	var out := ""
-	for tag in names:
-		out += "</%s>" % tag
-	return out
+	return _inside(runs[-1]["style"] if not runs.is_empty() else from)
 
 static func _sprite_run(body: String, style: Dictionary) -> Dictionary:
 	var id := ""

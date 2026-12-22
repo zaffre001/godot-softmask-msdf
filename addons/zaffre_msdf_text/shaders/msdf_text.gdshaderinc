@@ -32,7 +32,10 @@
 #define MSDF_BITMAP_SHIFT vec2(MSDF_BOLD_SHIFT, -MSDF_BOLD_SHIFT)
 
 // Pictures in the text. One copy of the material per sheet, so the pictures go in the batch of the text
-uniform sampler2D msdf_sprites : filter_linear_mipmap, repeat_disable, hint_default_white;
+uniform sampler2D msdf_sprites : source_color, filter_linear_mipmap, repeat_disable, hint_default_white;
+// Tells whether the viewport has HDR 2D, for which no shader is told: Godot hands over the colours of the text, and this, as
+// linear light then, and half becomes 0.21. What it does not turn into linear light is done here (see msdf_light)
+uniform vec4 msdf_half : source_color = vec4(0.5);
 // 0 none, 1 aurora, 2 hologram
 uniform int msdf_effect = 0;
 // How far the light reaches outside the letters, in local pixels. 0 fills only the inside
@@ -59,6 +62,11 @@ varying vec4 zf_face;
 varying vec4 zf_coords;
 #endif
 
+// A colour as the viewport adds colours up: as it is, or as linear light with HDR 2D
+vec3 msdf_light(vec3 c) {
+	return msdf_half.r > 0.4 ? c : mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThan(c, vec3(0.04045)));
+}
+
 void vertex() {
 	// u lies in 0..1, so the code is what is left when it is taken away
 	float code = floor((UV.x + 0.5) * 0.5);
@@ -68,7 +76,7 @@ void vertex() {
 	float pictured = step(MSDF_BOLD_SHIFT * 0.5, min(VERTEX.x, -VERTEX.y));
 	zf_kind = vec2(COLOR.a < 0.0 ? MSDF_KIND_SHADOW : code - 5.0 * bold + MSDF_KIND_BITMAP * pictured, max(bold, shifted));
 	zf_shape = msdf_shape;
-	zf_outline_color = msdf_outline_color;
+	zf_outline_color = vec4(msdf_light(msdf_outline_color.rgb), msdf_outline_color.a);
 	zf_shadow_blur = msdf_shadow_blur;
 	zf_local = VERTEX - shifted * MSDF_BOLD_SHIFT - pictured * MSDF_BITMAP_SHIFT;
 	zf_face = vec4(COLOR.rgb, abs(COLOR.a));
@@ -126,10 +134,10 @@ vec3 msdf_hologram(vec2 p, float t) {
 
 vec3 msdf_effect_color(vec2 p, float t) {
 	if (msdf_effect == 1) {
-		return msdf_aurora(p, t);
+		return msdf_light(msdf_aurora(p, t));
 	}
 	if (msdf_effect == 2) {
-		return msdf_hologram(p, t);
+		return msdf_light(msdf_hologram(p, t));
 	}
 	return vec3(1.0);
 }

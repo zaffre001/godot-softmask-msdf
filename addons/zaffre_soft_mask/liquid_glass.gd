@@ -75,10 +75,19 @@ const DISPERSION_SPREAD := 0.35
 var _copy: BackBufferCopy = null
 var _panel: ColorRect = null
 var _material: ShaderMaterial = null
-var _dirty := true
+# Where the panel was on the canvas and in the window, and the size of the screen, when the copy was last set up
+var _seen: Array = []
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Godot says nothing of a move otherwise, whether of this node or of one above it
+	set_notify_transform(true)
+
+func _enter_tree() -> void:
+	RenderingServer.frame_pre_draw.connect(_before_draw)
+
+func _exit_tree() -> void:
+	RenderingServer.frame_pre_draw.disconnect(_before_draw)
 
 func _ready() -> void:
 	_build()
@@ -87,11 +96,9 @@ func _ready() -> void:
 func _build() -> void:
 	if _panel != null and is_instance_valid(_panel):
 		return
-	# The copy has to be taken before the panel is drawn, so it is the first child and the panel the second
+	# The copy has to be taken before the panel is drawn and after everything behind it, other glass too, so it is the first
+	# child and the panel the second
 	_copy = BackBufferCopy.new()
-	# The copy rectangle is read in canvas space, so the node is kept at the canvas origin
-	_copy.top_level = true
-	_copy.position = Vector2.ZERO
 	add_child(_copy, false, Node.INTERNAL_MODE_FRONT)
 
 	_material = ShaderMaterial.new()
@@ -107,30 +114,40 @@ func _notification(what: int) -> void:
 		NOTIFICATION_RESIZED, NOTIFICATION_TRANSFORM_CHANGED:
 			_mark_dirty()
 
+## A camera or a canvas layer that moves, or a window that is resized, tells the nodes on it nothing.
+func _before_draw() -> void:
+	if _panel != null and _seen != [get_global_transform_with_canvas(), get_viewport_transform(),
+			get_viewport().get_visible_rect()]:
+		_sync_copy()
+
 func _mark_dirty() -> void:
-	_dirty = true
 	if is_inside_tree():
 		_sync()
 
 func _sync() -> void:
 	if _panel == null or not is_instance_valid(_panel):
 		return
-	_dirty = false
 	_panel.size = size
 	_panel.position = Vector2.ZERO
 	_sync_copy()
 	var limit := minf(size.x, size.y) * 0.5
 	var r := corner_radii if per_corner else Vector4(radius, radius, radius, radius)
-	_material.set_shader_parameter("rect_size", size)
-	_material.set_shader_parameter("corner_radii", Vector4(
+	_hand_over("rect_size", size)
+	_hand_over("corner_radii", Vector4(
 			minf(r.z, limit), minf(r.y, limit), minf(r.w, limit), minf(r.x, limit)))
-	_material.set_shader_parameter("bevel", bevel)
-	_material.set_shader_parameter("refraction", refraction)
-	_material.set_shader_parameter("blur", blur)
-	_material.set_shader_parameter("dispersion", dispersion)
-	_material.set_shader_parameter("tint", tint)
-	_material.set_shader_parameter("rim", rim)
-	_material.set_shader_parameter("zf_mask_table", Slots.table())
+	_hand_over("bevel", bevel)
+	_hand_over("refraction", refraction)
+	_hand_over("blur", blur)
+	_hand_over("dispersion", dispersion)
+	_hand_over("tint", tint)
+	_hand_over("rim", rim)
+	_hand_over("zf_mask_table", Slots.table())
+
+## Sets a value on the glass. A [SoftMask] above this node draws the panel with a copy of the material, which needs it too.
+func _hand_over(parameter: StringName, value: Variant) -> void:
+	_material.set_shader_parameter(parameter, value)
+	if _panel.material != _material and _panel.material is ShaderMaterial:
+		(_panel.material as ShaderMaterial).set_shader_parameter(parameter, value)
 
 ## Sets up the screen copy: how much of the screen it takes, and the bounds the shader keeps its samples inside.
 func _sync_copy() -> void:
@@ -140,39 +157,30 @@ func _sync_copy() -> void:
 	if view == null:
 		return
 	var screen := view.get_visible_rect()
+	var on_screen := get_global_transform_with_canvas()
+	_seen = [on_screen, get_viewport_transform(), screen]
 	# A blur reads the smaller mipmaps, and those are made from the whole buffer, so a copy of one rectangle would pull in
 	# whatever is around it. Only a sharp panel can get away with copying its own rectangle.
 	var whole := blur > 0.0
 	_copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT if whole else BackBufferCopy.COPY_MODE_RECT
-	# The copy has to cover everything the refraction reaches for, the color split included. That is in the panel's own
-	# pixels, so it grows with the panel's scale on the way to canvas or screen space.
-	var reach := absf(refraction) * (1.0 + dispersion * DISPERSION_SPREAD)
-	_copy.position = Vector2.ZERO
-	# The copy rectangle is read in canvas space
-	_copy.rect = _canvas_rect().grow(reach * _largest_scale(get_global_transform()) + 2.0)
-	var bounds := screen if whole else \
-			_screen_rect().grow(reach * _largest_scale(get_global_transform_with_canvas()) + 2.0).intersection(screen)
+	# The copy has to cover everything the refraction reaches for, the color split included, and two pixels of the screen for
+	# the filter. The refraction is in the panel's own pixels, so it grows with the panel's scale on the way to the screen.
+	# Godot takes the rectangle of the copy in pixels of what it draws to, wherever the node is: past the camera, and past the
+	# scale that a stretched window has.
+	_copy.rect = _reached(get_viewport_transform() * get_global_transform())
+	var bounds := screen if whole else _reached(on_screen).intersection(screen)
 	var scale := Vector2(1.0 / maxf(screen.size.x, 1.0), 1.0 / maxf(screen.size.y, 1.0))
-	_material.set_shader_parameter("screen_bounds", Vector4(
+	_hand_over("screen_bounds", Vector4(
 			bounds.position.x * scale.x, bounds.position.y * scale.y,
 			bounds.end.x * scale.x, bounds.end.y * scale.y))
 
-## The rectangle of this panel in canvas space, big enough to hold it however it is rotated or scaled.
-func _canvas_rect() -> Rect2:
-	return _rect_through(get_global_transform())
-
-## The same rectangle in screen space, which is where the shader reads the screen.
-func _screen_rect() -> Rect2:
-	return _rect_through(get_global_transform_with_canvas())
-
-static func _largest_scale(xform: Transform2D) -> float:
-	return maxf(xform.x.length(), xform.y.length())
-
-func _rect_through(xform: Transform2D) -> Rect2:
+## The rectangle that the glass can read from, through a transform, big enough to hold it however it is rotated or scaled.
+func _reached(xform: Transform2D) -> Rect2:
+	var reach := absf(refraction) * (1.0 + dispersion * DISPERSION_SPREAD)
 	var box := Rect2(xform * Vector2.ZERO, Vector2.ZERO)
 	for corner in [Vector2(size.x, 0.0), size, Vector2(0.0, size.y)]:
 		box = box.expand(xform * corner)
-	return box
+	return box.grow(reach * maxf(xform.x.length(), xform.y.length()) + 2.0)
 
 ## The panel the glass shader draws on. A [SoftMask] above this node finds it and cuts it like anything else.
 func get_panel() -> ColorRect:

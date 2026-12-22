@@ -1,6 +1,6 @@
 # Takes the pictures the README uses, one per page of the demo, and writes them where -o says, at the width -w says:
 #
-#   godot --path . --resolution 3200x1800 --quit-after 400 res://demo/shots.tscn -- -o docs -w 1600
+#   godot --path . --resolution 3200x1800 --quit-after 600 res://demo/shots.tscn -- -o docs -w 1600
 #
 # The window is run at twice the width the pictures are written at, and each one is shrunk to that width afterwards. Masks and
 # letters are shapes and distance fields, not pictures, so running larger really does draw more detail instead of enlarging

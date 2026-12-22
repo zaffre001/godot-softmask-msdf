@@ -13,8 +13,8 @@ Install [`zaffre_soft_mask`](../zaffre_soft_mask) beside it and the text is cut 
 | | Is |
 |---|---|
 | `MsdfText` | The text node |
-| `MsdfLinks` | A child of a text node that reports clicks on `<link=id>` |
-| `MsdfFont` | A ttf or otf set up as a distance field |
+| `MsdfLinks` | A child of a text node that reports `clicked` and `hovered` for `<link=id>`; `hovered` gives `""` when the pointer leaves |
+| `MsdfFont` | A font set up as a distance field |
 | `MsdfSpriteSheet` | Pictures that `<sprite=...>` can put in a line |
 | `MsdfStyle`, `MsdfStyleSheet` | Named sets of tags that `<style=...>` stands for |
 
@@ -65,7 +65,7 @@ MsdfText.effect_time         # the effects' clock in seconds; stops while the tr
 | `<noparse>` | Shows tags as plain text |
 | `<sprite=coin>` `<sprite=3>` `<sprite name="coin" tint=1>` | A picture from the sprite sheet |
 | `<link=id>` | A part that can be clicked |
-| `<style=Damage>` | The tags of a style in the style sheet |
+| `<style=Damage>` | The tags of a style in the style sheet, on top of the tags around it; `</style>` closes them all |
 
 Anything else in angle brackets is shown as it is.
 
@@ -73,7 +73,7 @@ Anything else in angle brackets is shown as it is.
 
 | Property | Default | Does |
 |---|---|---|
-| `source` | `null` | The ttf or otf. Nothing about it is changed; the settings go on a copy |
+| `source` | `null` | A ttf or otf, or a `FontVariation` or `SystemFont`. Nothing about it is changed; the settings go on a copy |
 | `msdf_size` | `64` | Size the distance field is baked at |
 | `pixel_range` | `16` | Width of the distance field in texels. Outlines, shadows and glows reach half of it |
 | `atlas_size` | `1024` | The one atlas page letters are baked into. 1024 holds 125 to 155 letters at the defaults and keeps texts in one draw call; 0 leaves the pages to Godot (512 x 512, about 30 letters each) |

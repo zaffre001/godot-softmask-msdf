@@ -7,6 +7,8 @@ const SHADER_PATH := "res://addons/zaffre_soft_mask/shaders/soft_mask_default.gd
 
 # "inner|outer|tex0|tex1" -> ShaderMaterial
 static var _cache: Dictionary = {}
+# When the cache has grown to this, what nothing uses is dropped
+static var _sweep_at := 64
 static var _shader: Shader = null
 
 static func shader() -> Shader:
@@ -45,13 +47,39 @@ static func get_variant(base: ShaderMaterial, inner: int, outer: int, tex0: Text
 			tex1.get_instance_id() if tex1 != null else 0]
 	var found: Variant = _cache.get(key)
 	if found is ShaderMaterial and is_instance_valid(found):
+		_hand_on(base, found)
 		return found
 	var variant := base.duplicate(true) as ShaderMaterial
 	variant.set_meta("zf_soft_mask", true)
 	variant.set_meta("zf_soft_mask_base", base)
+	variant.set_meta("zf_soft_mask_seen", _parameters(base))
 	apply(variant, inner, outer, tex0, tex1)
-	_cache[key] = variant
+	_keep(key, variant)
 	return variant
+
+## Gives a copy the parameters that have changed on the material it was made from. The others stay, as they may have been
+## changed on the copy, which is what the node has for a material.
+static func _hand_on(base: ShaderMaterial, variant: ShaderMaterial) -> void:
+	var seen: Dictionary = variant.get_meta("zf_soft_mask_seen")
+	var now := _parameters(base)
+	for name: StringName in now:
+		if not is_same(now[name], seen.get(name)) and now[name] != seen.get(name):
+			variant.set_shader_parameter(name, now[name])
+	variant.set_meta("zf_soft_mask_seen", now)
+
+static func _parameters(material: ShaderMaterial) -> Dictionary:
+	var out := {}
+	for u in material.shader.get_shader_uniform_list():
+		var name: String = u["name"]
+		if not name.begins_with("zf_mask_"):
+			out[name] = material.get_shader_parameter(name)
+	return out
+
+static func _keep(key: String, material: ShaderMaterial) -> void:
+	if _cache.size() >= _sweep_at:
+		sweep()
+		_sweep_at = maxi(64, _cache.size() * 2)
+	_cache[key] = material
 
 ## The material a variant was made from, or the material itself when it is not one.
 static func base_of(material: Material) -> Material:
@@ -70,12 +98,13 @@ static func get_material(inner: int, outer: int, tex0: Texture2D, tex1: Texture2
 	material.shader = shader()
 	material.set_meta("zf_soft_mask", true)
 	apply(material, inner, outer, tex0, tex1)
-	_cache[key] = material
+	_keep(key, material)
 	return material
 
-## Drops materials nothing uses any more. Called when a mask leaves the tree.
+## Drops materials nothing uses any more. Called when a mask leaves the tree or has another picture.
 static func sweep() -> void:
 	for key in _cache.keys():
-		var material: Variant = _cache[key]
-		if material is ShaderMaterial and material.get_reference_count() <= 1:
+		var material: ShaderMaterial = _cache[key]
+		# One reference is the cache's and one is the variable's
+		if material.get_reference_count() <= 2:
 			_cache.erase(key)

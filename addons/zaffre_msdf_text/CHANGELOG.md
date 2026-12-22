@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.14
+
+Fixes from a review of the whole addon.
+
+- In a viewport with HDR 2D, outlines, pictures in the text and the colours of the light effects are as asked for. They were
+  too pale there.
+- A `FontVariation` works as the source font, outlines and shadows included; it was drawn as a plain bitmap font. With a
+  `SystemFont`, `pixel_range` and `msdf_size` reach the text server, so outlines are as wide as asked for.
+- `<style=...>` adds to the tags around it, where it used to drop bold, italic, underline, strikethrough and opacity, and a
+  percentage in it counts from the size of the node. `</style>` closes everything the style opened, tags left open inside it
+  too, so `MsdfStyle.closing` is no longer needed; sheets that have it still load. A style that uses itself stops after eight
+  levels, where it overflowed the stack.
+- A stray `<` no longer swallows the tag after it: `HP < 10 <b>low</b>` shows a bold word.
+- `MsdfLinks` sends `hovered("")` when the pointer leaves a link, and a picture inside a link can be clicked.
+- Materials that no text uses any more are dropped. An animated `glow_width` left one behind for every step.
+
 ## 0.1.13
 
 - Arabic whose joined letters are on several atlas pages is handed to the rendering server faster: 9 to 15 µs for three

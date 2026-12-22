@@ -265,7 +265,29 @@ func get_font() -> Font:
 		if ready != null:
 			list.append(ready)
 	_built.fallbacks = list
+	_configure_faces()
 	return _built
+
+## Sets up what only the text server can be told. A font of the system has no properties for the size and the range, and a
+## [FontVariation] that changes the letters has an atlas of its own, which is still without its page.
+func _configure_faces() -> void:
+	var ts := TextServerManager.get_primary_interface()
+	var fonts: Array[Font] = [_built]
+	fonts.append_array(_built.fallbacks)
+	for each in fonts:
+		# The rest of its RIDs are those of its fallbacks, and those of a font of the system, which have the same settings
+		for rid in each.get_rids():
+			if not ts.font_is_multichannel_signed_distance_field(rid):
+				continue
+			if ts.font_get_msdf_size(rid) != msdf_size:
+				ts.font_set_msdf_size(rid, msdf_size)
+			if ts.font_get_msdf_pixel_range(rid) != pixel_range:
+				ts.font_set_msdf_pixel_range(rid, pixel_range)
+	var main := _source_rid()
+	var baked_at := Vector2i(msdf_size, 0)
+	if atlas_size > 0 and _built is not FontFile and ts.font_is_multichannel_signed_distance_field(main) \
+			and ts.font_get_texture_count(main, baked_at) == 0:
+		ts.font_set_texture_image(main, baked_at, 0, Image.create_empty(atlas_size, atlas_size, false, Image.FORMAT_RGBA8))
 
 ## [param main] is the source font. Only it gets the page of [member atlas_size]: a fallback is there for the odd letter the
 ## source lacks, and gets Godot's own pages as it needs them.
@@ -291,6 +313,9 @@ func _configure(original: Font, main: bool) -> Font:
 	elif copy is SystemFont:
 		var system := copy as SystemFont
 		system.multichannel_signed_distance_field = true
+	elif copy is FontVariation:
+		var variation := copy as FontVariation
+		variation.base_font = _configure((original as FontVariation).base_font, main)
 	copy.fallbacks = []
 	return copy
 

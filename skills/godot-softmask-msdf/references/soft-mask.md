@@ -50,7 +50,7 @@ Godot asks only the node under the pointer whether a point is inside it, never i
 
 ```gdscript
 func _has_point(point: Vector2) -> bool:
-    return get_rect().has_point(point) and mask.is_point_visible(to_global(point))
+    return Rect2(Vector2.ZERO, size).has_point(point) and mask.is_point_visible(get_global_transform() * point)
 ```
 
 ### Read-only and methods
@@ -60,7 +60,7 @@ mask.is_masking                       # false when no slot was free
 mask.slot                             # the slot it writes to, or -1
 mask.is_point_visible_local(point)    # true where the mask leaves something, in this node's space
 mask.is_point_visible(point)          # the same, in global (canvas) space
-mask.notify_material_changed(item)    # tell the mask a node under it swapped its own material
+mask.notify_material_changed(item)    # after giving a node under it another ShaderMaterial, or changing a parameter of the one it has
 ```
 
 ### How it draws
@@ -109,7 +109,7 @@ A `Control` that bends what is behind it at its edges. It reads the screen, so i
 `glass.get_panel()` hands back the internal `ColorRect` the shader draws on. A `SoftMask` above the glass cuts it like anything else.
 
 - It puts a `BackBufferCopy` in front of its panel. With `blur` at 0 only the rectangle it reaches for is copied; with a blur the whole viewport is copied, because the blur reads the smaller mipmaps of the copy and those are made from the whole buffer. So a blurred panel costs a full-screen copy.
-- It bends what was drawn before it: put it after the background in the tree, and leave room around it. At the edge of the screen there is nothing to bend, so the last row of pixels is repeated.
+- It bends what was drawn before it, other glass panels included: put it after the background in the tree, and leave room around it. At the edge of the screen there is nothing to bend, so the last row of pixels is repeated.
 - To cut a panel's content to the same shape, put that content under a `SoftMask` with the same radius.
 
 ## Masks in a shader of your own
@@ -133,6 +133,6 @@ void fragment() {
 }
 ```
 
-The include declares `zf_mask_slots`, `zf_mask_tex0`, `zf_mask_tex1` and `zf_mask_table`. The mask looks for `zf_mask_slots`; when it finds it, it makes one copy of the material per pair of masks and sets the slots on the copy, leaving the original alone. Outside any mask the slots are 0 and nothing is cut, so the same shader works unmasked.
+The include declares `zf_mask_slots`, `zf_mask_tex0`, `zf_mask_tex1` and `zf_mask_table`. The mask looks for `zf_mask_slots`; when it finds it, it makes one copy of the material per pair of masks and sets the slots on the copy, leaving the original alone. After changing a parameter of the original, call `mask.notify_material_changed(item)` and the copy follows. `duplicate()` on such a node takes the copy along, so give the duplicate the original material when it goes outside the mask; nodes without a `ShaderMaterial` have nothing to take back. Outside any mask the slots are 0 and nothing is cut, so the same shader works unmasked.
 
 **Do not assign a soft mask material to a node yourself.** The mask hands them out and takes them back.

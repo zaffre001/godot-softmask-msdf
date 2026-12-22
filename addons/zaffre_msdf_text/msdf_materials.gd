@@ -5,8 +5,13 @@ extends RefCounted
 const BODY := "res://addons/zaffre_msdf_text/shaders/msdf_text.gdshaderinc"
 const MASK_INCLUDE := "res://addons/zaffre_soft_mask/shaders/soft_mask.gdshaderinc"
 
+## The key of the material of a text with no pictures and no light effect.
+const PLAIN := "0|0|0.000|0.800"
+
 static var _shaders: Dictionary = {}
 static var _materials: Dictionary = {}
+# When there are this many, what nothing uses is dropped
+static var _sweep_at := 32
 # The material handed out last and what it was asked for with. Texts made one after another mostly want the same one.
 static var _last: ShaderMaterial = null
 static var _last_sheet := 0
@@ -42,6 +47,9 @@ static func get_material(sprites: Texture2D, effect: int, glow_width: float, glo
 	var key := "%d|%d|%.3f|%.3f" % [sheet, effect, glow_width, glow_strength]
 	var material: ShaderMaterial = _materials.get(key)
 	if material == null:
+		if _materials.size() >= _sweep_at:
+			sweep()
+			_sweep_at = maxi(32, _materials.size() * 2)
 		material = _make(sprites, effect, glow_width, glow_strength)
 		_materials[key] = material
 	_last = material
@@ -61,10 +69,11 @@ static func _make(sprites: Texture2D, effect: int, glow_width: float, glow_stren
 	material.set_shader_parameter("msdf_glow_strength", glow_strength)
 	return material
 
-## Drops materials nothing uses any more.
+## Drops materials nothing uses any more, but for that of plain text, which the next text is likely to want.
 static func sweep() -> void:
 	_last = null
-	for key in _materials.keys():
-		var material: Variant = _materials[key]
-		if material is ShaderMaterial and material.get_reference_count() <= 1:
+	for key: String in _materials.keys():
+		var material: ShaderMaterial = _materials[key]
+		# One reference is the dictionary's and one is the variable's
+		if material.get_reference_count() <= 2 and key != PLAIN:
 			_materials.erase(key)

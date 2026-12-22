@@ -1,9 +1,10 @@
 # Every test in this project. Run the scene (F5 with tests/run_tests.tscn open, or from the command line):
 #
-#   godot --path . --quit-after 600 res://tests/run_tests.tscn
+#   godot --path . --quit-after 3000 res://tests/run_tests.tscn
 #
 # Each test builds a little scene, waits for it to be drawn, and reads the pixels back, so the shaders are really run.
-# It prints one line per test and ends with the count. The process exits with 1 when anything failed.
+# It prints one line per test and ends with the count. The process exits with 1 when anything failed, or when it was stopped
+# before the last test: --quit-after counts frames, and is only there for a run that hangs.
 extends Node2D
 
 const SHOT_DIR := "user://test-shots"
@@ -12,6 +13,7 @@ var _failures: Array[String] = []
 var _checks := 0
 var _stage: Node2D
 var _shots := false
+var _finished := false
 
 func _ready() -> void:
 	_shots = OS.get_cmdline_user_args().has("--shots")
@@ -21,6 +23,7 @@ func _ready() -> void:
 	_stage = Node2D.new()
 	add_child(_stage)
 	await _run_all()
+	_finished = true
 	print("")
 	if _failures.is_empty():
 		print("ALL PASSED  (%d checks)" % _checks)
@@ -29,6 +32,11 @@ func _ready() -> void:
 		print("FAILED %d of %d checks" % [_failures.size(), _checks])
 		for line in _failures:
 			print("  - ", line)
+		get_tree().quit(1)
+
+func _exit_tree() -> void:
+	if not _finished:
+		print("STOPPED after %d checks, before the last test" % _checks)
 		get_tree().quit(1)
 
 func _run_all() -> void:
@@ -40,8 +48,15 @@ func _run_all() -> void:
 	await _test_mask_hit_test()
 	await _test_mask_leaves_outsiders_alone()
 	await _test_mask_releases_materials()
+	await _test_mask_follows_moves()
+	await _test_mask_with_changing_children()
+	await _test_mask_picture_changes()
+	await _test_mask_leaves_popups_alone()
+	await _test_mask_hands_on_materials()
 	await _test_liquid_glass()
 	await _test_glass_follows_its_scale()
+	await _test_glass_follows_the_view()
+	await _test_glass_over_glass()
 	await _test_text_is_crisp()
 	await _test_text_scales_without_blurring()
 	await _test_edge_keeps_its_greys()
@@ -53,6 +68,7 @@ func _run_all() -> void:
 	await _test_bidi_and_wrapping()
 	await _test_korean_words_stay_whole()
 	await _test_sprites_and_links()
+	await _test_pointer_leaves_a_link()
 	await _test_a_picture_alone()
 	await _test_style_sheet()
 	await _test_texts_batch()
@@ -62,8 +78,11 @@ func _run_all() -> void:
 	await _test_joined_letters_on_several_pages()
 	await _test_text_after_other_texts()
 	await _test_bitmap_font()
+	await _test_other_kinds_of_font()
+	await _test_materials_are_dropped()
 	await _test_tags_follow_the_node()
 	await _test_hdr_2d()
+	await _test_colours_in_hdr_2d()
 	await _test_many_letters_still_batch()
 	await _test_modulate_fades_everything()
 	await _test_outline_changes_without_layout()
@@ -194,6 +213,25 @@ func _test_tag_parsing() -> void:
 	for run: Dictionary in noparse:
 		shown += run["text"]
 	_check("tags: <noparse> shows the tags", shown == "<b>x</b>", shown)
+	var stray: Array = tags.parse("3 < 4 <b>x</b>", 20.0, Color.WHITE, true, null)
+	_check("tags: a stray < leaves the tag after it alone", stray.size() == 2 and stray[0]["text"] == "3 < 4 "
+			and stray[1]["text"] == "x" and stray[1]["style"]["bold"], str(stray))
+	var style := MsdfStyle.new()
+	style.name = &"s"
+	style.opening = "<i><size=50%>"
+	var sheet := MsdfStyleSheet.new()
+	sheet.styles = [style]
+	var nested: Array = tags.parse("<b><size=40><alpha=0.5><style=s>a<u>b</style>c", 20.0, Color.WHITE, true, sheet)
+	var looks := []
+	for run: Dictionary in nested:
+		looks.append([run["style"]["bold"], run["style"]["italic"], run["style"]["size"], run["style"]["alpha"],
+				run["style"]["underline"]])
+	_check("tags: a style adds to the look around it, and all of it ends with </style>", looks == [
+			[true, true, 10.0, 0.5, false], [true, true, 10.0, 0.5, true], [true, false, 40.0, 0.5, false]], str(looks))
+	style.opening = "<b><style=s>"
+	var endless: Array = tags.parse("<style=s>a</style>b", 20.0, Color.WHITE, true, sheet)
+	_check("tags: a style that uses itself comes to an end", endless.size() == 2 and endless[0]["style"]["bold"]
+			and not endless[1]["style"]["bold"], str(endless.size()))
 
 func _test_mask_shapes() -> void:
 	_clear()
@@ -341,16 +379,187 @@ func _test_mask_releases_materials() -> void:
 	var fill := ColorRect.new()
 	fill.size = Vector2(100, 100)
 	mask.add_child(fill)
-	await get_tree().process_frame
-	await get_tree().process_frame
-	var had := fill.material != null
+	fill.size = Vector2(300, 100)
+	var img := await _render()
+	var cut := not _lit(img, 200, 50)
+	# A copy is not cut by a mask that it is not in
+	var copy := fill.duplicate() as ColorRect
+	copy.position = Vector2(0, 200)
+	_stage.add_child(copy)
 	mask.remove_child(fill)
 	_stage.add_child(fill)
 	_stage.remove_child(mask)
 	mask.queue_free()
-	await get_tree().process_frame
-	_check("mask: it takes its material with it when it goes", had and fill.material == null,
-			"had=%s now=%s" % [had, fill.material])
+	img = await _render()
+	_check("mask: it takes its material with it when it goes", cut and _lit(img, 200, 50) and fill.material == null,
+			"cut=%s now=%s" % [cut, fill.material])
+	_check("mask: a duplicate of what it cuts is not cut elsewhere", _lit(img, 200, 250))
+
+func _mask_at(parent: Node, at: Vector2, size: Vector2) -> SoftMask:
+	var mask := SoftMask.new()
+	mask.radius = 0.0
+	mask.position = at
+	mask.size = size
+	parent.add_child(mask)
+	return mask
+
+func _rect_at(parent: Node, at: Vector2, size: Vector2, color := Color.WHITE) -> ColorRect:
+	var rect := ColorRect.new()
+	rect.position = at
+	rect.size = size
+	rect.color = color
+	parent.add_child(rect)
+	return rect
+
+func _near(a: Color, b: Color) -> bool:
+	return absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) < 0.03
+
+## A mask cuts where it is now: after it or a node above it has moved, and in the very frame that it comes or changes.
+func _test_mask_follows_moves() -> void:
+	_clear()
+	await _render()
+	var holder := Node2D.new()
+	_stage.add_child(holder)
+	var masks: Array[SoftMask] = []
+	for i in 3:
+		masks.append(_mask_at(holder, Vector2(20 + 200 * i, 20), Vector2(100, 100)))
+		_rect_at(masks[i], Vector2(-10, -10), Vector2(170, 170))
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	_check("mask: several new masks all cut in their first frame", _lit(img, 70, 70) and _lit(img, 470, 70)
+			and not _lit(img, 140, 70) and not _lit(img, 340, 70) and not _lit(img, 540, 70))
+	await _render()
+	for mask in masks:
+		mask.size = Vector2(60, 60)
+	await RenderingServer.frame_post_draw
+	img = get_viewport().get_texture().get_image()
+	_check("mask: and all change in the same frame", not _lit(img, 100, 50) and not _lit(img, 300, 50)
+			and not _lit(img, 500, 50))
+	masks[0].position.y = 300
+	img = await _render()
+	_check("mask: it follows its own move", _lit(img, 50, 330) and not _lit(img, 100, 330))
+	holder.position = Vector2(100, 200)
+	img = await _render()
+	_check("mask: and that of a node above it", _lit(img, 350, 250) and not _lit(img, 400, 250) and not _lit(img, 250, 50))
+
+func _test_mask_with_changing_children() -> void:
+	_clear()
+	var mask := _mask_at(_stage, Vector2(20, 20), Vector2(100, 100))
+	for i in 3:
+		var row := _rect_at(mask, Vector2.ZERO, Vector2(200, 20))
+		await _render()
+		row.queue_free()
+		await _render()
+	_check("mask: freed children leave nothing behind", mask._assigned.is_empty() and mask._dressed.is_empty()
+			and mask._watched.size() == 1, "%d watched" % mask._watched.size())
+
+func _test_mask_picture_changes() -> void:
+	_clear()
+	# The left half is there and the right half is not
+	var half := Image.create(32, 16, false, Image.FORMAT_RGBA8)
+	half.fill(Color(1, 1, 1, 0))
+	half.fill_rect(Rect2i(0, 0, 16, 16), Color.WHITE)
+	var picture := ImageTexture.create_from_image(half)
+	var outer := _mask_at(_stage, Vector2(20, 20), Vector2(200, 200))
+	var inner := _mask_at(outer, Vector2.ZERO, Vector2(200, 200))
+	_rect_at(inner, Vector2.ZERO, Vector2(200, 200))
+	var frames := _mask_at(_stage, Vector2(320, 20), Vector2(200, 200))
+	var atlas := AtlasTexture.new()
+	atlas.atlas = picture
+	atlas.region = Rect2(0, 0, 16, 16)
+	frames.texture = atlas
+	_rect_at(frames, Vector2.ZERO, Vector2(200, 200))
+	var img := await _render()
+	var before := _lit(img, 180, 100) and _lit(img, 420, 100)
+	outer.texture = picture
+	atlas.region = Rect2(16, 0, 16, 16)
+	img = await _render()
+	_check("mask: what is in a nested mask gets the new picture of the outer one", before and _lit(img, 60, 100)
+			and not _lit(img, 180, 100))
+	_check("mask: a new region of an AtlasTexture is taken up", before and not _lit(img, 420, 100))
+
+	# A mask that is taken out while its picture is being blurred
+	_clear()
+	var blurred := _mask_at(_stage, Vector2(20, 20), Vector2(32, 32))
+	blurred.texture = picture
+	blurred.texture_blur = 30.0
+	await RenderingServer.frame_post_draw
+	_stage.remove_child(blurred)
+	await _render()
+	_stage.add_child(blurred)
+	await _render()
+	await _render()
+	_check("mask: a blur that was broken off is made again", blurred._baked != null)
+	var kept: int = SoftMask.Materials._cache.size()
+	for i in 6:
+		blurred.size += Vector2(4, 4)
+		await _render()
+	_check("mask: the blurred pictures of other sizes are dropped", SoftMask.Materials._cache.size() <= kept + 1,
+			"%d materials, %d before" % [SoftMask.Materials._cache.size(), kept])
+
+func _test_mask_leaves_popups_alone() -> void:
+	_clear()
+	var counts := []
+	var embedded := get_tree().root.gui_embed_subwindows
+	get_tree().root.gui_embed_subwindows = true
+	for masked in [false, true]:
+		var parent: Node = _mask_at(_stage, Vector2(20, 20), Vector2(200, 50)) if masked else _stage
+		var button := OptionButton.new()
+		button.position = Vector2.ZERO if masked else Vector2(20, 20)
+		button.size = Vector2(150, 40)
+		for i in 6:
+			button.add_item("item %d" % i)
+		parent.add_child(button)
+		await _render()
+		button.show_popup()
+		var img := await _render()
+		var popup := button.get_popup()
+		counts.append(_ink(img, Rect2i(popup.position + Vector2i(0, 60), popup.size - Vector2i(0, 60))))
+		popup.hide()
+	get_tree().root.gui_embed_subwindows = embedded
+	_check("mask: the menu of a button in it is drawn whole", counts[0] > 100 and counts[0] == counts[1], str(counts))
+
+## A mask draws an item that has a material of its own with a copy of it.
+func _test_mask_hands_on_materials() -> void:
+	_clear()
+	var shader := Shader.new()
+	shader.code = """shader_type canvas_item;
+#include "res://addons/zaffre_soft_mask/shaders/soft_mask.gdshaderinc"
+uniform vec3 hue = vec3(1.0, 0.0, 0.0);
+varying vec4 zf_coords;
+void vertex() { zf_coords = zf_mask_vertex(VERTEX, MODEL_MATRIX); }
+void fragment() { COLOR = vec4(hue, zf_mask_alpha(zf_coords)); }"""
+	var own := ShaderMaterial.new()
+	own.shader = shader
+	var mask := _mask_at(_stage, Vector2(20, 20), Vector2(200, 100))
+	var item := _rect_at(mask, Vector2.ZERO, Vector2(100, 100))
+	item.material = own
+	var glass := LiquidGlass.new()
+	glass.position = Vector2(100, 0)
+	glass.size = Vector2(100, 100)
+	glass.radius = 0.0
+	glass.rim = 0.0
+	mask.add_child(glass)
+	await _render()
+	own.set_shader_parameter("hue", Vector3(0, 1, 0))
+	mask.notify_material_changed(item)
+	glass.tint = Color(0, 0, 1, 1)
+	var img := await _render()
+	_check("mask: a parameter changed on the item's own material is taken up", _near(img.get_pixel(70, 70), Color(0, 1, 0)))
+	_check("mask + glass: so is a new tint of the glass", _near(img.get_pixel(170, 70), Color(0, 0, 1)))
+
+	var text := MsdfText.new()
+	text.font = _font("res://demo/fonts/Inter-Regular.otf")
+	text.text = "Text"
+	mask.add_child(text)
+	await _render()
+	text.effect = MsdfText.Effect.HOLOGRAM
+	await _render()
+	mask.remove_child(text)
+	_stage.add_child(text)
+	await _render()
+	_check("mask + text: a text that leaves keeps the effect it was given inside", text.material == text._material
+			and (text.material as ShaderMaterial).get_shader_parameter("msdf_effect") == MsdfText.Effect.HOLOGRAM)
 
 func _test_liquid_glass() -> void:
 	_clear()
@@ -447,6 +656,60 @@ func _test_glass_follows_its_scale() -> void:
 			"the line shows %.0f px and %.0f px inside the border" % seen)
 	_check("glass: and blurs twice as wide", absf(spread[1] / maxf(spread[0], 1.0) - 2.0) < 0.6,
 			"the blurred line is %.0f px and %.0f px wide" % spread)
+
+func _flat_glass(parent: Node, at: Vector2, size: Vector2) -> LiquidGlass:
+	var glass := LiquidGlass.new()
+	glass.position = at
+	glass.size = size
+	glass.radius = 0.0
+	glass.refraction = 0.0
+	glass.rim = 0.0
+	parent.add_child(glass)
+	return glass
+
+## Glass that bends nothing looks like what is behind it, wherever it goes and however the view moves.
+func _test_glass_follows_the_view() -> void:
+	_clear()
+	for i in 40:
+		_rect_at(_stage, Vector2(i * 60, 0), Vector2(60, 720), Color.from_hsv(float(i % 13) / 13.0, 0.8, 0.9))
+	var holder := Node2D.new()
+	_stage.add_child(holder)
+	_flat_glass(holder, Vector2(300, 100), Vector2(200, 100))
+	var camera := Camera2D.new()
+	camera.anchor_mode = Camera2D.ANCHOR_MODE_FIXED_TOP_LEFT
+	_stage.add_child(camera)
+	var window := get_window()
+	var steps := [
+		["when a node above it moves", func() -> void: holder.position.x = 400.0],
+		["when the camera moves", func() -> void: camera.position.x = 350.0],
+		["when the camera zooms", func() -> void: camera.zoom = Vector2(0.75, 0.75)],
+		["in a stretched window", func() -> void:
+			window.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+			window.content_scale_factor = 1.5],
+	]
+	await _render()
+	for step in steps:
+		(step[1] as Callable).call()
+		var img := await _render()
+		var place := (_stage.get_viewport_transform() * holder.global_transform) * Rect2(300, 100, 200, 100)
+		var wrong := 0
+		for x in range(int(place.position.x) + 4, int(place.end.x) - 4, 3):
+			if not _near(img.get_pixel(x, int(place.get_center().y)), img.get_pixel(x, int(place.end.y) + 10)):
+				wrong += 1
+		_check("glass: it shows what is behind it %s" % step[0], wrong == 0, "%d wrong" % wrong)
+	window.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	window.content_scale_factor = 1.0
+	camera.enabled = false
+	get_viewport().canvas_transform = Transform2D.IDENTITY
+
+func _test_glass_over_glass() -> void:
+	_clear()
+	_rect_at(_stage, Vector2.ZERO, Vector2(600, 400), Color(0, 0, 1))
+	for i in 2:
+		_flat_glass(_stage, Vector2(50 + 60 * i, 50 + 60 * i), Vector2(200, 200)).tint = Color(1, 0, 0, 0.5)
+	var img := await _render()
+	_check("glass: a panel shows the panel behind it", _near(img.get_pixel(70, 70), Color(0.5, 0, 0.5))
+			and _near(img.get_pixel(180, 180), Color(0.75, 0, 0.25)), str(img.get_pixel(180, 180)))
 
 func _test_text_is_crisp() -> void:
 	_clear()
@@ -723,6 +986,33 @@ func _test_corners_stay_square() -> void:
 	var inside := img.get_pixel(left + 3, top + 3).r
 	_check("text: a square corner stays square, enlarged twenty times", inside > 0.9,
 			"3 px in from the corner the letter covers %.2f" % inside)
+
+## The pointer over a link in a text, over a picture that is one, and off them again.
+func _test_pointer_leaves_a_link() -> void:
+	_clear()
+	var dot := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	dot.fill(Color.WHITE)
+	var sheet := MsdfSpriteSheet.new()
+	sheet.texture = ImageTexture.create_from_image(dot)
+	sheet.regions = {"dot": Rect2(0, 0, 16, 16)}
+	var node := _text("<link=word>Word</link> then <link=icon><sprite=dot></link> end", Vector2(40, 40), 40.0, Vector2(700, 100))
+	node.sprites = sheet
+	var links := MsdfLinks.new()
+	links.set_anchors_preset(Control.PRESET_FULL_RECT)
+	node.add_child(links)
+	var seen := []
+	links.hovered.connect(func(id: String) -> void: seen.append(id))
+	await _render()
+	var rects := [node.get_link_rects("word"), node.get_link_rects("icon")]
+	_check("links: a picture in a link is part of it", rects[1].size() == 1, str(rects[1]))
+	for at: Vector2 in [rects[0][0].get_center(), Vector2(690, 90), rects[1][0].get_center() if rects[1].size() > 0 else Vector2.ZERO,
+			Vector2(690, 90)]:
+		var motion := InputEventMouseMotion.new()
+		motion.position = node.position + at
+		motion.global_position = motion.position
+		get_viewport().push_input(motion, true)
+		await get_tree().process_frame
+	_check("links: hovered says when the pointer leaves", seen == ["word", "", "icon", ""], str(seen))
 
 func _test_sprites_and_links() -> void:
 	_clear()
@@ -1183,6 +1473,57 @@ func _bitmap_font() -> FontFile:
 	return font
 
 ## A bitmap font has pictures of its letters. They are drawn as a Label draws them, alone or among the letters of others.
+## A font of the system and a variation of a font are set up as distance fields like a ttf, at the settings of the MsdfFont.
+func _test_other_kinds_of_font() -> void:
+	_clear()
+	var file: Font = load("res://demo/fonts/Inter-Regular.otf")
+	var variation := FontVariation.new()
+	variation.base_font = file
+	var bolder := FontVariation.new()
+	bolder.base_font = file
+	bolder.variation_embolden = 0.5
+	var system := SystemFont.new()
+	system.font_names = PackedStringArray(["sans-serif"])
+	var sources: Array[Font] = [file, variation, bolder, system]
+	var widths := []
+	for i in sources.size():
+		var font := MsdfFont.new()
+		font.source = sources[i]
+		font.pixel_range = 30
+		var node := _text("I", Vector2(100 + 250 * i, 40), 200.0, Vector2(200, 260))
+		node.font = font
+		node.outline_width = 15.0
+		node.outline_color = Color(1, 0, 0)
+	var img := await _render("font_kinds")
+	for i in sources.size():
+		var red := 0
+		for x in range(60 + 250 * i, 300 + 250 * i):
+			var c := img.get_pixel(x, 170)
+			if c.r > 0.5 and c.g < 0.5:
+				red += 1
+		widths.append(red)
+	_check("text: an outline is as wide in a variation of a font", absi(widths[0] - 30) <= 2 and absi(widths[1] - 30) <= 2
+			and absi(widths[2] - 30) <= 2, str(widths))
+	# There may be no font on the system
+	_check("text: and in a font of the system", widths[3] == 0 or absi(widths[3] - 30) <= 2, str(widths))
+
+func _test_materials_are_dropped() -> void:
+	_clear()
+	var node := _text("Glow", Vector2(40, 40), 60.0)
+	node.effect = MsdfText.Effect.AURORA
+	await _render()
+	var kept: int = MsdfText.Materials._materials.size()
+	for i in 100:
+		node.glow_width = 1.0 + 0.05 * i
+		await get_tree().process_frame
+	var most: int = MsdfText.Materials._materials.size()
+	_stage.remove_child(node)
+	node.free()
+	MsdfText.Materials.sweep()
+	_check("text: the materials of an animated glow are dropped", most <= kept + 40
+			and MsdfText.Materials._materials.size() <= kept + 1,
+			"%d, at most %d, then %d" % [kept, most, MsdfText.Materials._materials.size()])
+
 func _test_bitmap_font() -> void:
 	_clear()
 	var source := _bitmap_font()
@@ -1354,6 +1695,35 @@ func _test_hdr_2d() -> void:
 		_check(["text: words with no tags keep their weight with HDR 2D", "text: and so do words with tags",
 				"text: and words drawn letter by letter"][i],
 				a > 1000 and absi(a - b) < a / 20, "%d bright pixels, %d with HDR 2D" % [a, b])
+
+## A text, its outline, and a picture in it, all of one colour, have the colour of a ColorRect, with HDR 2D too.
+func _test_colours_in_hdr_2d() -> void:
+	_clear()
+	var colour := Color(0.5, 0.25, 0.75)
+	_rect_at(_stage, Vector2(900, 40), Vector2(100, 100), colour)
+	var node := _text("I", Vector2(100, 40), 200.0, Vector2(200, 260))
+	node.color = colour
+	node.outline_width = 15.0
+	node.outline_color = colour
+	var dot := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	dot.fill(colour)
+	var sheet := MsdfSpriteSheet.new()
+	sheet.texture = ImageTexture.create_from_image(dot)
+	sheet.regions = {"dot": Rect2(0, 0, 16, 16)}
+	_text("<sprite=dot>", Vector2(400, 40), 200.0, Vector2(400, 260)).sprites = sheet
+	for hdr in [false, true]:
+		get_viewport().use_hdr_2d = hdr
+		var img := await _render()
+		var wanted := img.get_pixel(950, 90)
+		var found := [0, 0]
+		for x in range(50, 800):
+			var c := img.get_pixel(x, 170)
+			if _near(c, wanted):
+				found[0 if x < 400 else 1] += 1
+		# The letter is about 18 pixels wide, and its outline 30 more
+		_check("text: outlines and pictures have their colours%s" % (" with HDR 2D" if hdr else ""),
+				found[0] > 40 and found[1] > 80, "%s pixels" % [found])
+	get_viewport().use_hdr_2d = false
 
 ## Pixels nearly as bright as white, which is the same colour in and out of HDR 2D.
 func _bright(img: Image, box: Rect2i) -> int:

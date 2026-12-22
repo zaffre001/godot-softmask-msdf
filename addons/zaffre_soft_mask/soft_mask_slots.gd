@@ -18,7 +18,6 @@ static var _owners: Array = []
 static var _image: Image = null
 static var _texture: ImageTexture = null
 static var _dirty := true
-static var _frame := -1
 
 static func _ensure() -> void:
 	if _image != null:
@@ -73,15 +72,9 @@ static func clear_slot(slot: int) -> void:
 	for row in ROWS:
 		_write_field(slot, row, Color(0.0, 0.0, 0.0, 0.0))
 
-## Uploads the table if anything changed. Safe to call many times a frame: it does the work once.
+## Uploads the table if anything changed. SoftMask calls it once a frame, when every mask has written its fields.
 static func flush() -> void:
-	if _image == null:
-		return
-	var frame := Engine.get_process_frames()
-	if frame == _frame:
-		return
-	_frame = frame
-	if not _dirty:
+	if _image == null or not _dirty:
 		return
 	_dirty = false
 	_texture.update(_image)

@@ -1747,9 +1747,10 @@ func _decorate(loose: Bucket, look: Look, pen: float, baseline: float, advance: 
 		loose.regions.append(solid)
 		loose.tints.append(look.face)
 	if not look.link.is_empty():
-		var list: Array = _link_rects.get(look.link, [])
-		list.append(Rect2(pen, baseline - look.size * 0.8, advance, look.size * 1.1))
-		_link_rects[look.link] = list
+		_add_link_rect(look.link, Rect2(pen, baseline - look.size * 0.8, advance, look.size * 1.1))
+
+func _add_link_rect(id: String, rect: Rect2) -> void:
+	_link_rects.get_or_add(id, []).append(rect)
 
 func _place_sprite(loose: Bucket, rect: Rect2, info: Dictionary, origin: Vector2) -> void:
 	if sprites == null or sprites.texture == null:
@@ -1769,6 +1770,9 @@ func _place_sprite(loose: Bucket, rect: Rect2, info: Dictionary, origin: Vector2
 	loose.regions.append(Rect2(region.position.x / sheet.x + 2.0 * _code(KIND_SPRITE, 0.0), region.position.y / sheet.y,
 			region.size.x / sheet.x, region.size.y / sheet.y))
 	loose.tints.append(face)
+	var link: String = style.get("link", "")
+	if not link.is_empty():
+		_add_link_rect(link, Rect2(rect.position + origin, rect.size))
 
 ## Unicode lets a line end between any two Hangul syllables, as it does between Chinese characters, so on its own Godot breaks
 ## a Korean word in the middle. Korean is written with spaces between words and set in print with the word kept whole, so a
