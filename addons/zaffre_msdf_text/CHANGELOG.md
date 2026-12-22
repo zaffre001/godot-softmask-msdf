@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.13
+
+- Arabic whose joined letters are on several atlas pages is handed to the rendering server faster: 9 to 15 µs for three
+  words with a number where it took 13 to 19, 18 to 25 with a shadow where it took 25 to 33, and 19 to 35 for two lines
+  of seven words where it took 28 to 44, in runs of each side by side. One word takes 8 to 16 µs where it took 9 to 18.
+  The node went over all the pieces of the text once for every page, and now goes straight to those of the page.
+- Laying a text out takes 3 to 8 % less in most cases, plain texts and tags included. The lists of the pieces of a text
+  are kept for its next one: emptying and filling them again took more time than what is written to them.
+- Everything is drawn as before, in as many draw calls: the demo pages came out the same as in 0.1.12, pixel by pixel, and
+  random mixes of fonts, tags and directions still match the same texts drawn letter by letter, apart from the few pixels
+  where half clear letters from two pages overlap.
+
 ## 0.1.12
 
 - Bitmap fonts are drawn: `.fnt` files and fonts imported from an image, as the source font or as a fallback. They never

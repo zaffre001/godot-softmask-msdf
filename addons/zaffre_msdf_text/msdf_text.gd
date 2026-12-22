@@ -251,19 +251,27 @@ var _lean_ids: Dictionary = {}
 # Where each line starts on its baseline. Empty when every letter is placed here
 var _line_starts := PackedVector2Array()
 # With tags or more than one font, the pieces of those lines that have one look and one atlas each: the number of the line it
-# is in and where that starts, what of the line it is, from x to y along it, how it looks, and the page of an atlas it is
-# drawn from, if there is more than one. Empty when every line is drawn whole in the look of plain text.
+# is in and where that starts, what of the line it is, from x to y along it, how it looks, and the number of the page of an
+# atlas it is drawn from (see MsdfFont.Page), if there is more than one. There are none when every line is drawn whole in the
+# look of plain text.
 var _piece_lines := PackedInt32Array()
 var _piece_starts := PackedVector2Array()
 var _piece_spans := PackedVector2Array()
 var _piece_looks: Array[Look] = []
-var _piece_pages: Array[MsdfFont.Page] = []
+var _piece_pages := PackedInt32Array()
+# How many there are. The arrays stay as long as they have grown from build to build, because giving memory back and taking
+# it again costs more than all that is written to them
+var _piece_count := 0
 # The pieces among them that were laid out as lines of their own (see _set_apart). Their numbers go down from -1
 var _own_lines: Array[RID] = []
-# Those that are drawn letter by letter. In place of a line they have LETTERS, and their span starts with the place in here
+# Those that are drawn letter by letter. In place of a line they have LETTERS and the place in here, and they have no span.
+# Kept like the pieces, and _letters_count are in use
 var _letters: Array[Letters] = []
+var _letters_count := 0
 # The pages the letters are drawn from, in the order they are drawn: the one with the most letters first
 var _pages: Array[MsdfFont.Page] = []
+# The number of the first of them. The others are in the order of their numbers
+var _first_page := 0
 # Kept from build to build, so a new text needs no new paragraph
 var _para: TextParagraph = null
 # The size the last build laid the text out in
@@ -396,21 +404,26 @@ func _draw() -> void:
 		var count := _pages.size()
 		var from := 0
 		for i in _run_slots.size():
-			var shadows := i < count
-			if not shadows or shadow_color.a > 0.0:
-				_draw_pieces(item, _pages[count - 1 - i if shadows else i - count], shadows)
+			if i >= count:
+				_draw_pieces(item, i - count, i - count + 1, false)
+			elif shadow_color.a > 0.0:
+				_draw_pieces(item, i, i + 1, true)
 			_draw_quads(item, from, _run_slots[i])
 			from = _run_slots[i]
 		return
-	if not _piece_looks.is_empty():
+	if _piece_count > 0:
+		var count := maxi(_pages.size(), 1)
 		if shadow_color.a > 0.0:
-			# From the last atlas to the first, so that the shadows of the first and its letters are one batch
-			for i in range(_pages.size() - 1, -1, -1):
-				_draw_pieces(item, _pages[i], true)
-			if _pages.is_empty():
-				_draw_pieces(item, null, true)
-		_draw_pieces(item, _pages[0] if not _pages.is_empty() else null, false)
-	elif _whole:
+			_draw_pieces(item, 0, count, true)
+		if _rects.is_empty():
+			_draw_pieces(item, 0, count, false)
+			return
+		_draw_pieces(item, 0, 1, false)
+		_draw_quads(item, 0, _run_ends.size())
+		if count > 1:
+			_draw_pieces(item, 1, count, false)
+		return
+	if _whole:
 		var ts := TextServerManager.get_primary_interface()
 		if _pictured:
 			RenderingServer.canvas_item_add_set_transform(item, Transform2D(0.0, -BITMAP_SHIFT))
@@ -426,8 +439,6 @@ func _draw() -> void:
 			ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line], -1.0, -1.0, color)
 	if not _rects.is_empty():
 		_draw_quads(item, 0, _run_ends.size())
-	for i in range(1, _pages.size()):
-		_draw_pieces(item, _pages[i], false)
 
 ## Draws the quads of some of the runs, from [param first] up to [param end].
 func _draw_quads(item: RID, first: int, end: int) -> void:
@@ -463,43 +474,56 @@ func _draw_quads(item: RID, first: int, end: int) -> void:
 	if lean != 0:
 		RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
 
-## Has the text server draw every piece from one page of an atlas, or simply every piece, in its look, or its shadow. All
-## shadows go under all letters.
-func _draw_pieces(item: RID, page: MsdfFont.Page, shadows: bool) -> void:
+## Has the text server draw the pieces in their looks, or their shadows, from one page of an atlas after the other: from the
+## page in place [param first] up to [param end]. All shadows go under all letters, and from the last page to the first, so
+## that the shadows of the first and its letters are one batch.
+func _draw_pieces(item: RID, first: int, end: int, shadows: bool) -> void:
 	var ts := TextServerManager.get_primary_interface()
 	var offset := shadow_offset if shadows else Vector2.ZERO
-	var bitmap := page.is_bitmap if page != null else _pictured
-	# These take no shadow, and do not grow bold
-	if bitmap and shadows:
-		return
+	var distance_range := 0.0 if _letters.is_empty() else float(font._drawn_range())
+	var count := _pages.size()
 	var placed := true
-	for i in _piece_looks.size():
-		if page != null and _piece_pages[i] != page:
+	for turn in range(first, end):
+		var bitmap := _pictured
+		var number := 0
+		var next := 0
+		if count > 0:
+			var place := count - 1 - turn if shadows else turn
+			bitmap = _pages[place].is_bitmap
+			if count > 1:
+				number = _first_page if place == 0 else (place - 1 if place <= _first_page else place)
+				next = _piece_pages.find(number)
+		# These take no shadow, and do not grow bold
+		if bitmap and shadows:
 			continue
-		var look := _piece_looks[i]
-		var tint := look.face
-		if shadows:
-			if look.shadow.a <= 0.0:
-				continue
-			tint = Color(look.shadow, -look.shadow.a)
-		var at := _piece_starts[i] + offset
-		var shift := BITMAP_SHIFT if bitmap else (Vector2(BOLD_SHIFT, BOLD_SHIFT) if look.bold else Vector2.ZERO)
-		if look.slant != 0.0 or shift.x > 0.0:
-			# Leans about the baseline, and moves bold letters and pictures of letters back from where they are drawn
-			RenderingServer.canvas_item_add_set_transform(item, Transform2D(Vector2(1.0, 0.0), Vector2(-look.slant, 1.0),
-					Vector2(look.slant * (at.y + shift.y) - shift.x, -shift.y)))
-			placed = false
-		elif not placed:
-			RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
-			placed = true
-		var span := _piece_spans[i]
-		# The paragraph is asked for its line each time, as it may lay its lines out again
-		var number := _piece_lines[i]
-		if number == LETTERS:
-			_letters[int(span.x)].draw(item, at + shift, tint, float(font._drawn_range()))
-			continue
-		var line := _para.get_line_rid(number) if number >= 0 else _own_lines[-1 - number]
-		ts.shaped_text_draw(line, item, at + shift, span.x, span.y, tint)
+		while next >= 0 and next < _piece_count:
+			var piece := next
+			next = _piece_pages.find(number, piece + 1) if count > 1 else piece + 1
+			var look := _piece_looks[piece]
+			var tint := look.face
+			if shadows:
+				if look.shadow.a <= 0.0:
+					continue
+				tint = Color(look.shadow, -look.shadow.a)
+			var at := _piece_starts[piece] + offset
+			if bitmap or look.moved:
+				# Leans about the baseline, and moves bold letters and pictures of letters back from where they are drawn
+				var shift := BITMAP_SHIFT if bitmap else (Vector2(BOLD_SHIFT, BOLD_SHIFT) if look.bold else Vector2.ZERO)
+				RenderingServer.canvas_item_add_set_transform(item, Transform2D(Vector2(1.0, 0.0), Vector2(-look.slant, 1.0),
+						Vector2(look.slant * (at.y + shift.y) - shift.x, -shift.y)))
+				placed = false
+				at += shift
+			elif not placed:
+				RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
+				placed = true
+			var line := _piece_lines[piece]
+			if line >= LETTERS:
+				_letters[line - LETTERS].draw(item, at, tint, distance_range)
+			else:
+				var span := _piece_spans[piece]
+				# The paragraph is asked for its line each time, as it may lay its lines out again
+				ts.shaped_text_draw(_para.get_line_rid(line) if line >= 0 else _own_lines[-1 - line], item, at, span.x, span.y,
+						tint)
 	if not placed:
 		RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
 
@@ -764,7 +788,7 @@ func _build() -> void:
 	if extras != null:
 		_order(extras, base_font)
 		_give_back(extras)
-	if _piece_looks.is_empty():
+	if _piece_count == 0:
 		_line_starts.clear()
 
 ## Whether a line starts so far out that the shader would not know a letter that is drawn away from its place: a bold one, or
@@ -866,7 +890,7 @@ func _bucket_on(glyph: Glyph) -> Bucket:
 	if page.bucket == null:
 		page.bucket = _take_bucket(glyph.texture, glyph.atlas)
 		if page.count == 0:
-			_pages.append(page)
+			_open_page(page)
 		if not glyph.is_msdf:
 			_bitmap_atlases.append(glyph.texture)
 		_placing = true
@@ -888,20 +912,26 @@ func _cut_by_look(starts: PackedInt32Array, ends: PackedInt32Array, looks: Array
 				break
 			var look := looks[i]
 			if starts[i] <= reach.x and ends[i] >= reach.y and not look.decorated:
-				_piece_lines.append(line)
-				_piece_starts.append(start)
-				_piece_spans.append(Vector2(-1.0, -1.0))
-				_piece_looks.append(look)
+				if _piece_count == _piece_lines.size():
+					_grow_pieces()
+				_piece_lines[_piece_count] = line
+				_piece_starts[_piece_count] = start
+				_piece_spans[_piece_count] = Vector2(-1.0, -1.0)
+				_piece_looks[_piece_count] = look
+				_piece_count += 1
 				continue
 			# Where the letters of this look lie on the line, in as many stretches as the direction of writing splits them
 			for span: Vector2 in ts.shaped_text_get_selection(rid, maxi(starts[i], reach.x), mini(ends[i], reach.y)):
 				if span.y <= span.x:
 					continue
 				# The text server draws the letters that lie between the two. The slack is for rounding
-				_piece_lines.append(line)
-				_piece_starts.append(start)
-				_piece_spans.append(Vector2(span.x - 0.05, span.y + 0.05))
-				_piece_looks.append(look)
+				if _piece_count == _piece_lines.size():
+					_grow_pieces()
+				_piece_lines[_piece_count] = line
+				_piece_starts[_piece_count] = start
+				_piece_spans[_piece_count] = Vector2(span.x - 0.05, span.y + 0.05)
+				_piece_looks[_piece_count] = look
+				_piece_count += 1
 				if look.decorated:
 					_decorate(loose, look, start.x + span.x, start.y, span.y - span.x)
 
@@ -911,7 +941,7 @@ func _cut_by_look(starts: PackedInt32Array, ends: PackedInt32Array, looks: Array
 func _cut_by_stretch(whole: String, shifting: bool, starts: PackedInt32Array, ends: PackedInt32Array, looks: Array[Look],
 		loose: Bucket) -> void:
 	for line in _line_starts.size():
-		var pieces := _piece_looks.size()
+		var pieces := _piece_count
 		# What is under the line, which waits until the line is cut
 		var lined := []
 		if _cut_line(line, whole, shifting, starts, ends, looks, lined):
@@ -919,11 +949,7 @@ func _cut_by_stretch(whole: String, shifting: bool, starts: PackedInt32Array, en
 			for stretch: Array in lined:
 				_decorate(loose, stretch[0], start.x + stretch[1], start.y, stretch[2] - stretch[1])
 		else:
-			_piece_lines.resize(pieces)
-			_piece_starts.resize(pieces)
-			_piece_spans.resize(pieces)
-			_piece_looks.resize(pieces)
-			_piece_pages.resize(pieces)
+			_piece_count = pieces
 			_place_line(line, looks, loose)
 
 ## Cuts one line. False when it cannot be cut.
@@ -1058,8 +1084,8 @@ func _cut_line(line: int, whole: String, shifting: bool, starts: PackedInt32Arra
 				# The stretch around it ends here, not where its last character does
 				if closed:
 					return false
-				if not _piece_lines.is_empty() and _piece_lines[-1] == line:
-					_piece_spans[-1].y = minf(_piece_spans[-1].y, span.x + 0.05)
+				if _piece_count > 0 and _piece_lines[_piece_count - 1] == line:
+					_piece_spans[_piece_count - 1].y = minf(_piece_spans[_piece_count - 1].y, span.x + 0.05)
 				under_to = minf(under_to, span.x)
 			if look.decorated:
 				if look == under and absf(span.x - under_to) < 0.05:
@@ -1077,9 +1103,9 @@ func _cut_line(line: int, whole: String, shifting: bool, starts: PackedInt32Arra
 			continue
 		if by_part and (word == null or not _is_letter(code)):
 			word = _word_at(ts, rid, run, reach, whole, face, letters, not _is_letter(code))
-		var last := _piece_lines.size() - 1
+		var last := _piece_count - 1
 		var page: MsdfFont.Page = face.page(number) if number >= 0 else null
-		joined = joined and _piece_pages[last] == page and _piece_looks[last] == look
+		joined = joined and _pages[_piece_pages[last]] == page and _piece_looks[last] == look
 		# A letter that takes no room lies on the line between two stretches, and the text server would draw it with both. So
 		# the one that it does not belong to gets a line of its own, unless they are one piece or it is placed here
 		var alone := false
@@ -1094,7 +1120,7 @@ func _cut_line(line: int, whole: String, shifting: bool, starts: PackedInt32Arra
 					return false
 				if before_end > 0.0:
 					_piece_spans[last].y = before_end
-					_add_piece(line, start, _piece_looks[last], _piece_pages[last], before_span, 0)
+					_add_piece(line, start, _piece_looks[last], _pages[_piece_pages[last]], before_span, 0)
 					last += 1
 				if not _set_apart(last, before_reach):
 					return false
@@ -1203,25 +1229,24 @@ class Part:
 class Letters:
 	## One of them.
 	var glyph: Glyph
-	## Where they go, and where they are in the atlas.
-	var rects: Array[Rect2] = []
+	## Where they go, how large they are, and where they are in the atlas.
+	var places := PackedVector2Array()
+	var sizes := PackedVector2Array()
 	var regions: Array[Rect2] = []
 
 	func draw(item: RID, at: Vector2, tint: Color, distance_range: float) -> void:
 		var texture := glyph.texture
 		if glyph.is_msdf:
-			for i in rects.size():
-				var rect := rects[i]
-				rect.position += at
-				RenderingServer.canvas_item_add_msdf_texture_rect_region(item, rect, texture, regions[i], tint, 0,
-						distance_range, 1.0)
+			for i in places.size():
+				RenderingServer.canvas_item_add_msdf_texture_rect_region(item, Rect2(places[i] + at, sizes[i]), texture,
+						regions[i], tint, 0, distance_range, 1.0)
 			return
-		for i in rects.size():
-			var rect := rects[i]
-			rect.position += at
+		for i in places.size():
+			var place := places[i] + at
 			if glyph.snaps:
-				rect.position = Vector2(floorf(rect.position.x + glyph.bias), floorf(rect.position.y))
-			RenderingServer.canvas_item_add_texture_rect_region(item, rect, texture, regions[i], tint, false, false)
+				place = Vector2(floorf(place.x + glyph.bias), floorf(place.y))
+			RenderingServer.canvas_item_add_texture_rect_region(item, Rect2(place, sizes[i]), texture, regions[i], tint, false,
+					false)
 
 ## How to draw a stretch whose letters are on several pages, from left to right, at the size [param px]. With [param apart]
 ## every letter is placed here.
@@ -1262,8 +1287,10 @@ func _parts_of(ts: TextServer, rid: RID, run: int, reach: Vector2i, whole: Strin
 				made.glyph = glyph
 				part.letters.append(made)
 			var nudge: Vector2 = letter["offset"]
-			part.letters[on].rects.append(Rect2(glyph.rect.position + nudge + Vector2(pen, 0.0), glyph.rect.size))
-			part.letters[on].regions.append(glyph.region)
+			var letters_on: Letters = part.letters[on]
+			letters_on.places.append(glyph.rect.position + nudge + Vector2(pen, 0.0))
+			letters_on.sizes.append(glyph.rect.size)
+			letters_on.regions.append(glyph.region)
 			part.count += 1
 		pen += advance
 		part.to = pen
@@ -1315,27 +1342,49 @@ func _cut_by_page(line: int, start: Vector2, whole: String, shifting: bool, reac
 		_add_piece(line, start, look, face.page(number), span, reach.y - from)
 	return from
 
+## Takes a page up that nothing of the text has come from so far.
+func _open_page(page: MsdfFont.Page) -> void:
+	page.number = _pages.size()
+	_pages.append(page)
+
 func _add_piece(line: int, start: Vector2, look: Look, page: MsdfFont.Page, span: Vector2, letters: int) -> void:
-	_piece_lines.append(line)
-	_piece_starts.append(start)
-	_piece_looks.append(look)
-	_piece_pages.append(page)
-	_piece_spans.append(Vector2(span.x - 0.05, span.y + 0.05) if span.y >= 0.0 else span)
 	if page.count == 0:
-		_pages.append(page)
+		_open_page(page)
 	page.count += letters
+	if _piece_count == _piece_lines.size():
+		_grow_pieces()
+	_piece_lines[_piece_count] = line
+	_piece_starts[_piece_count] = start
+	_piece_spans[_piece_count] = Vector2(span.x - 0.05, span.y + 0.05) if span.y >= 0.0 else span
+	_piece_looks[_piece_count] = look
+	_piece_pages[_piece_count] = page.number
+	_piece_count += 1
 
 func _add_letters(letters: Letters, look: Look, at: Vector2) -> void:
 	var page := letters.glyph.page
-	_piece_lines.append(LETTERS)
-	_piece_starts.append(at)
-	_piece_looks.append(look)
-	_piece_pages.append(page)
-	_piece_spans.append(Vector2(_letters.size(), 0.0))
-	_letters.append(letters)
 	if page.count == 0:
-		_pages.append(page)
-	page.count += letters.rects.size()
+		_open_page(page)
+	page.count += letters.places.size()
+	if _piece_count == _piece_lines.size():
+		_grow_pieces()
+	_piece_lines[_piece_count] = LETTERS + _letters_count
+	_piece_starts[_piece_count] = at
+	_piece_looks[_piece_count] = look
+	_piece_pages[_piece_count] = page.number
+	_piece_count += 1
+	if _letters_count == _letters.size():
+		_letters.append(letters)
+	else:
+		_letters[_letters_count] = letters
+	_letters_count += 1
+
+func _grow_pieces() -> void:
+	var room := maxi(_piece_count * 2, 4)
+	_piece_lines.resize(room)
+	_piece_starts.resize(room)
+	_piece_spans.resize(room)
+	_piece_looks.resize(room)
+	_piece_pages.resize(room)
 
 ## Makes a piece of one stretch a line of its own, so that nothing of the letters next to it is drawn with it.
 func _set_apart(piece: int, reach: Vector2i) -> bool:
@@ -1358,15 +1407,18 @@ func _set_apart(piece: int, reach: Vector2i) -> bool:
 	return true
 
 func _clear_pieces() -> void:
-	_piece_lines.clear()
-	_piece_starts.clear()
-	_piece_spans.clear()
-	_piece_looks.clear()
 	_pages.clear()
-	if not _piece_pages.is_empty():
+	if _piece_count == 0:
+		# The last text had none either, so they are given back
+		_piece_lines.clear()
+		_piece_starts.clear()
+		_piece_spans.clear()
+		_piece_looks.clear()
 		_piece_pages.clear()
 		_letters.clear()
-		_free_own_lines()
+	_piece_count = 0
+	_letters_count = 0
+	_free_own_lines()
 
 func _free_own_lines() -> void:
 	if not _own_lines.is_empty():
@@ -1618,6 +1670,8 @@ class Look:
 	var code: float
 	var bold: bool
 	var slant: float
+	## One or the other, so the text server draws it under a transform.
+	var moved: bool
 	var size: float
 	var underline: bool
 	var strike: bool
@@ -1671,6 +1725,7 @@ func _look_of(style: Dictionary) -> Look:
 	look.bold = style.get("bold", false)
 	look.code = _code(KIND_GLYPH, 1.0 if look.bold else 0.0)
 	look.slant = ITALIC_SLANT if style.get("italic", false) else 0.0
+	look.moved = look.bold or look.slant != 0.0
 	look.size = style.get("size", font_size)
 	look.underline = style.get("underline", false)
 	look.strike = style.get("strike", false)
@@ -1787,6 +1842,7 @@ func _sort_pages() -> void:
 			most = page.count
 			first = i
 		page.count = 0
+	_first_page = first
 	if first > 0:
 		_pages.push_front(_pages.pop_at(first))
 

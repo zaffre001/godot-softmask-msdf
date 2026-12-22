@@ -77,7 +77,7 @@ Anything else in angle brackets is shown as it is.
 | `msdf_size` | `64` | Size the distance field is baked at |
 | `pixel_range` | `16` | Width of the distance field in texels. Outlines, shadows and glows reach half of it |
 | `atlas_size` | `1024` | The one atlas page letters are baked into. 1024 holds 125 to 155 letters at the defaults and keeps texts in one draw call; 0 leaves the pages to Godot (512 x 512, about 30 letters each) |
-| `fallbacks` | `[]` | Fonts to take characters from that `source` lacks, set up the same way |
+| `fallbacks` | `[]` | Fonts to take characters from that `source` lacks, set up the same way but on Godot's own small pages. Put the font that most letters come from in `source` |
 
 ```gdscript
 font.reach(font_size)            # how far an outline, shadow blur or glow can go, in pixels

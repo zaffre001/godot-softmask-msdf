@@ -14,7 +14,7 @@ A resource that sets a font file up as a distance field. Make one with **Create 
 | `msdf_size` | `int` | `64` | Size in pixels the field is baked at. Larger keeps more of the shape of small, busy letters |
 | `pixel_range` | `int` | `16` | Width of the field in texels. Outlines, shadows and glows reach half of it |
 | `atlas_size` | `int` | `1024` | One atlas page of this size is made before any letter is baked. Godot's own pages are 8 x `msdf_size` (512 at the defaults) and hold 26 to 38 letters, and texts whose letters lie on two pages split their draw call at every change of page. 1024 holds 125 to 155 letters at range 16 and 73 at range 30, for 4 MB in memory and 4 MB on the GPU. 0 leaves the pages to Godot |
-| `fallbacks` | `Array[Font]` | `[]` | Fonts to take characters from that `source` lacks, set up the same way |
+| `fallbacks` | `Array[Font]` | `[]` | Fonts to take characters from that `source` lacks, set up the same way but on Godot's own small pages. Put the font that most letters come from in `source`: a hundred lines of Arabic took 1 draw call that way and 300 with the Arabic font in here |
 
 ```gdscript
 font.get_font()                 # the Font to hand to TextParagraph, built once and kept

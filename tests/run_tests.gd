@@ -60,6 +60,7 @@ func _run_all() -> void:
 	await _test_lines_draw_like_letters_in_a_mask()
 	await _test_letters_of_several_fonts()
 	await _test_joined_letters_on_several_pages()
+	await _test_text_after_other_texts()
 	await _test_bitmap_font()
 	await _test_tags_follow_the_node()
 	await _test_hdr_2d()
@@ -1065,15 +1066,7 @@ func _test_joined_letters_on_several_pages() -> void:
 	var font := _font("res://demo/fonts/NotoSansArabic-Regular.ttf")
 	font.atlas_size = 0
 	font.fallbacks = [load("res://demo/fonts/Inter-Regular.otf")] as Array[Font]
-	# Every letter in all its shapes, which take more than one page
-	var shapes := PackedStringArray()
-	for code in range(0x621, 0x64B):
-		shapes.append("{0} \u0640{0}\u0640 {0}\u0640 \u0640{0}".format([String.chr(code)]))
-	_clear()
-	var first := _text(" ".join(shapes), Vector2.ZERO, 20.0, Vector2(1280, 720))
-	first.font = font
-	first.autowrap = true
-	await _render()
+	await _bake_joined_letters(font)
 	var treasury := "\u0627\u0644\u062E\u0632\u0627\u0646\u0629"
 	var gold := "\u0627\u0644\u0630\u0647\u0628"
 	var words := ["<color=#80ff80>%s</color> 12" % treasury, "<b>%s</b> %s." % [gold, treasury], "<size=17>%s</size> %s 1" % [treasury, treasury],
@@ -1106,7 +1099,7 @@ func _test_joined_letters_on_several_pages() -> void:
 				by_letter[forced] += 1
 			if forced == 0:
 				several = maxi(several, (node.get("_pages") as Array).size())
-				placed += (node.get("_letters") as Array).size()
+				placed += node.get("_letters_count") as int
 		pictures.append(await _render("joined_letters_%d" % forced))
 		calls.append(await _calls_one_by_one() - empty * _stage.get_child_count())
 	font._server_range = -1
@@ -1117,6 +1110,50 @@ func _test_joined_letters_on_several_pages() -> void:
 	_check("text: and none is laid out letter by letter", by_letter == [0, words.size() * 2] and several > 1 and placed > 10,
 			"%d, and %d when forced, from up to %d pages" % [by_letter[0], by_letter[1], several])
 	_check("text: in no more draw calls either", calls[0] <= calls[1], "%d calls, and %d letter by letter" % calls)
+
+## Every Arabic letter in all its shapes, which take more than one page.
+func _bake_joined_letters(font: MsdfFont) -> void:
+	var shapes := PackedStringArray()
+	for code in range(0x621, 0x64B):
+		shapes.append("{0} \u0640{0}\u0640 {0}\u0640 \u0640{0}".format([String.chr(code)]))
+	_clear()
+	var node := _text(" ".join(shapes), Vector2.ZERO, 20.0, Vector2(1280, 720))
+	node.font = font
+	node.autowrap = true
+	await _render()
+
+## What the pieces of a text are written to is kept for the next one, which may have fewer, or none.
+func _test_text_after_other_texts() -> void:
+	var font := _font("res://demo/fonts/NotoSansArabic-Regular.ttf")
+	font.atlas_size = 0
+	font.fallbacks = [load("res://demo/fonts/Inter-Regular.otf")] as Array[Font]
+	await _bake_joined_letters(font)
+	var treasury := "\u0627\u0644\u062E\u0632\u0627\u0646\u0629"
+	var gold := "\u0627\u0644\u0630\u0647\u0628"
+	var texts := ["%s %s <b>%s</b> %s 1,250" % [gold, treasury, gold, treasury], "%s 12" % treasury, "Gold <color=#ff8040>12</color>",
+			"Gold", "", "<i>%s</i> Gold <size=30>%s</size>" % [treasury, gold], "<u>%s</u>" % gold]
+	var pictures: Array[Image] = []
+	var most := 0
+	for fresh in 2:
+		_clear()
+		for i in texts.size() * 2:
+			var node := _text("", Vector2(10 + (i % 4) * 318, 6 + (i / 4) * 142), 26.0, Vector2(300, 130))
+			node.font = font
+			node.autowrap = true
+			if i % 2 == 1:
+				node.shadow_color = Color(1, 0, 0, 0.7)
+				node.shadow_offset = Vector2(4, 4)
+			if fresh == 0:
+				# Every other text comes before this one, the next in the list at last
+				for k in texts.size():
+					node.text = texts[(i / 2 + texts.size() - k) % texts.size()]
+					node.get_text_size()
+					most = maxi(most, node.get("_piece_count"))
+			node.text = texts[i / 2]
+		pictures.append(await _render("text_after_text_%d" % fresh))
+	var apart := _apart(pictures[0], pictures[1])
+	_check("text: a text that comes after others is drawn as if it were the first", apart.x == 0 and most > 5
+			and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 5000, "differ by up to %d, up to %d pieces before" % [apart.x, most])
 
 ## A font of pictures of "A", "B" and "C", 16 pixels high.
 func _bitmap_font() -> FontFile:

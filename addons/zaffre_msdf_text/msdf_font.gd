@@ -74,6 +74,8 @@ class Page:
 	var count := 0
 	## The letters of that text that MsdfText places itself, if there are any.
 	var bucket: RefCounted = null
+	## Which of the pages of that text it is, counted as they come up.
+	var number := 0
 
 ## What is known of a word in writing whose letters change their shape next to others, and so is read off its letters.
 class Word:
