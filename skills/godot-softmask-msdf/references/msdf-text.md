@@ -2,7 +2,7 @@
 
 `addons/zaffre_msdf_text`, Godot 4.8 or newer. `MsdfText` is a `@tool` script, so it draws in the editor.
 
-Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. The result is one textured rectangle per letter, the command Godot batches across nodes as it does for `Label`. The text server hands them over a line at a time, or a stretch of one look, font and atlas page at a time where a line has several (`TextServer.shaped_text_draw`). A few texts are placed letter by letter in GDScript instead, the same picture but slower to lay out: with a bitmap fallback font, with one letter under two tags, or with Arabic whose joined letters are on several atlas pages. There is no font to bake and no step to re-run when the text changes.
+Godot lays the text out (`TextParagraph`, HarfBuzz, the Unicode bidirectional algorithm) and bakes the MSDF atlas on demand. The result is one textured rectangle per letter, the command Godot batches across nodes as it does for `Label`. The text server hands them over a line at a time, or a stretch of one look, font and atlas page at a time where a line has several (`TextServer.shaped_text_draw`). Where a stretch cannot be drawn alone, GDScript hands over its letters one by one, the same picture but slower: one letter under two tags, or Arabic whose joined letters are on several atlas pages. There is no font to bake and no step to re-run when the text changes.
 
 ## MsdfFont
 
@@ -170,6 +170,6 @@ A wide glow needs a wide distance range — `pixel_range` 24 or more for a glow 
 
 - No input field, no auto-sizing, no ellipsis or page overflow.
 - No vertical text and no colour emoji.
-- A bitmap font draws, but without a distance field, so it takes no outline or glow.
+- A bitmap font (`.fnt`, or a font imported from an image) is drawn as a `Label` draws it, as the source or as a fallback. It has no distance field, so it takes no outline, shadow or glow.
 
 Line breaking is Godot's: its ICU build breaks Thai between words without U+200B. It breaks Korean between any two syllables, so MsdfText puts a word joiner (U+2060) between Hangul syllables before layout, unless `break_anywhere` is on; Korean words then stay whole.

@@ -13,7 +13,8 @@
 //             can be asked to draw a whole line of letters in one colour, and nothing else could tell its shadow apart
 //   UV        where the letter is in the atlas, plus twice a code for what the quad is: x = u + 2 * (kind + 5 * bold)
 //   VERTEX    bold letters that Godot draws a line at a time have no code either. They are drawn MSDF_BOLD_SHIFT px to the
-//             right and down, under a transform that moves them back
+//             right and down, under a transform that moves them back. The letters of a bitmap font, which are pictures, are
+//             drawn as far to the right and up
 //   msdf_shape, msdf_outline_color, msdf_shadow_blur
 //             instance uniforms, one set per node: the outline and the shadow of each text, which differ between texts
 //             without splitting their batch
@@ -28,6 +29,7 @@
 #define MSDF_KIND_SOLID 3.0
 #define MSDF_KIND_BITMAP 4.0
 #define MSDF_BOLD_SHIFT 16384.0
+#define MSDF_BITMAP_SHIFT vec2(MSDF_BOLD_SHIFT, -MSDF_BOLD_SHIFT)
 
 // Pictures in the text. One copy of the material per sheet, so the pictures go in the batch of the text
 uniform sampler2D msdf_sprites : filter_linear_mipmap, repeat_disable, hint_default_white;
@@ -63,11 +65,12 @@ void vertex() {
 	UV.x -= 2.0 * code;
 	float bold = step(4.5, code);
 	float shifted = step(MSDF_BOLD_SHIFT * 0.5, min(VERTEX.x, VERTEX.y));
-	zf_kind = vec2(COLOR.a < 0.0 ? MSDF_KIND_SHADOW : code - 5.0 * bold, max(bold, shifted));
+	float pictured = step(MSDF_BOLD_SHIFT * 0.5, min(VERTEX.x, -VERTEX.y));
+	zf_kind = vec2(COLOR.a < 0.0 ? MSDF_KIND_SHADOW : code - 5.0 * bold + MSDF_KIND_BITMAP * pictured, max(bold, shifted));
 	zf_shape = msdf_shape;
 	zf_outline_color = msdf_outline_color;
 	zf_shadow_blur = msdf_shadow_blur;
-	zf_local = VERTEX - shifted * MSDF_BOLD_SHIFT;
+	zf_local = VERTEX - shifted * MSDF_BOLD_SHIFT - pictured * MSDF_BITMAP_SHIFT;
 	zf_face = vec4(COLOR.rgb, abs(COLOR.a));
 #ifdef MSDF_SOFT_MASK
 	zf_coords = zf_mask_vertex(VERTEX, MODEL_MATRIX);

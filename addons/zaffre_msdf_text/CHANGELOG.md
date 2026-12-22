@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.12
+
+- Bitmap fonts are drawn: `.fnt` files and fonts imported from an image, as the source font or as a fallback. They never
+  were, though the README said so: Godot dropped their letters when they were set up as distance fields. A text in one was
+  empty, and an icon from one was a box with the number of its character. They now come out as a `Label` draws them, at their
+  own size or scaled as the font says (`fixed_size_scale_mode`), with no outline and no shadow.
+- The texts that were still placed letter by letter are laid out faster. With what Godot itself takes and with handing the
+  letters over, an accent under another tag than its letter takes 80 to 90 µs a line where it took 105 to 135, and three
+  Arabic words with letters on several atlas pages 110 to 165 where they took 215 to 230, in runs of each side by side. The
+  rest of such a line is drawn in stretches, and where the letters of a word go is remembered. Laying out got faster; handing
+  the letters over takes longer than it did for these texts, by less than that. A lam-alef with a tag on one of its two
+  letters takes as long as before.
+- Arabic in a source font with more than one page of letters takes one draw call for each page that a text uses. It could
+  take several more, because the shapes that letters take next to others were not looked up.
+- Other texts take 1 to 4 % longer a line in most cases, 21 µs instead of 20 for a plain one before it is handed over. That is
+  less than two runs of the same version differ by.
+- Everything else is drawn as before: the demo pages came out the same as in 0.1.11, pixel by pixel, and thousands of random
+  mixes of fonts, tags and directions came out the same drawn in stretches as letter by letter, on all three renderers, apart
+  from a few pixels where half clear letters from two pages overlap.
+
 ## 0.1.11
 
 - A text with letters from a fallback font is laid out in a half to two thirds of the time. With what Godot itself takes

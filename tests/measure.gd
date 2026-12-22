@@ -70,33 +70,68 @@ func _time_one_text() -> void:
 ## CPU time a short text takes when its words change: to lay it out and to hand it to the rendering server.
 func _time_short_texts() -> void:
 	print("\nA short text whose words change, both together:")
+	var hangul := load("res://demo/fonts/LevelUp-Bold.ttf")
+	var arabic := load("res://demo/fonts/NotoSansArabic-Regular.ttf")
 	# The Korean and Arabic words come from fallback fonts
 	for shape: String in ["Gold %d", "<color=#ffcc00>Gold</color> %d", "<b>Gold</b> <u>%d</u>", "골드 %d",
-			"<color=#ffcc00>골드</color> %d", "\u0630\u0647\u0628 %d"]:
-		_clear()
-		var font := MsdfFont.new()
-		font.source = _fresh_font(false)
-		font.fallbacks = [load("res://demo/fonts/LevelUp-Bold.ttf"), load("res://demo/fonts/NotoSansArabic-Regular.ttf")] as Array[Font]
-		var node := MsdfText.new()
-		node.font = font
-		node.font_size = 16.0
-		node.autowrap = false
-		node.size = Vector2(300, 22)
-		node.text = shape % 1234567890
-		_stage.add_child(node)
-		await _frames(2)
-		var rounds := 500
-		var best := 1 << 40
-		for _repeat in 10:
-			RenderingServer.canvas_item_clear(node.get_canvas_item())
-			var t0 := Time.get_ticks_usec()
-			for i in rounds:
-				node.text = shape % (i * 97)
-				node.call("_build")
-				node.call("_draw")
-			best = mini(best, Time.get_ticks_usec() - t0)
-		print("  %s: %.0f us" % [shape, float(best) / rounds])
+			"<color=#ffcc00>골드</color> %d", "\u0630\u0647\u0628 %d", "e<b>\u0301</b> %d"]:
+		await _time_short_text(shape, shape, _font_with([hangul, arabic]))
+	await _time_short_text("%d with an icon of a bitmap font", "\uE001 %d", _font_with([_bitmap_font()]))
+	# Once every letter was drawn in all its shapes, they are on several pages of the atlas
+	var full := _font_with([arabic])
+	var shapes := PackedStringArray()
+	for code in range(0x621, 0x64B):
+		shapes.append("{0} \u0640{0}\u0640 {0}\u0640 \u0640{0}".format([String.chr(code)]))
+	await _time_short_text("three Arabic words on several pages and %d",
+			"\u0627\u0644\u0630\u0647\u0628 \u0641\u064A \u0627\u0644\u062E\u0632\u0627\u0646\u0629 %d", full, " ".join(shapes))
 	_clear()
+
+## Times one, of which [param shape] is the text. [param first] is drawn before it.
+func _time_short_text(name: String, shape: String, font: MsdfFont, first: String = "") -> void:
+	_clear()
+	var node := MsdfText.new()
+	node.font = font
+	node.font_size = 16.0
+	node.autowrap = false
+	node.size = Vector2(300, 22)
+	node.text = first
+	_stage.add_child(node)
+	await _frames(2)
+	node.text = shape % 1234567890
+	await _frames(2)
+	var rounds := 500
+	var best := 1 << 40
+	for _repeat in 10:
+		RenderingServer.canvas_item_clear(node.get_canvas_item())
+		var t0 := Time.get_ticks_usec()
+		for i in rounds:
+			node.text = shape % (i * 97)
+			node.call("_build")
+			node.call("_draw")
+		best = mini(best, Time.get_ticks_usec() - t0)
+	print("  %s: %.0f us" % [name, float(best) / rounds])
+
+func _font_with(fallbacks: Array[Font]) -> MsdfFont:
+	var font := MsdfFont.new()
+	font.source = _fresh_font(false)
+	font.fallbacks = fallbacks
+	return font
+
+## A font of one picture, a filled box at U+E001.
+func _bitmap_font() -> FontFile:
+	var sheet := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	sheet.fill(Color.WHITE)
+	var font := FontFile.new()
+	var size := Vector2i(16, 0)
+	font.fixed_size = 16
+	font.set_texture_image(0, size, 0, sheet)
+	font.set_cache_ascent(0, 16, 13.0)
+	font.set_glyph_advance(0, 16, 0xE001, Vector2(12, 0))
+	font.set_glyph_offset(0, size, 0xE001, Vector2(0, -12))
+	font.set_glyph_size(0, size, 0xE001, Vector2(12, 12))
+	font.set_glyph_uv_rect(0, size, 0xE001, Rect2(2, 2, 12, 12))
+	font.set_glyph_texture_idx(0, size, 0xE001, 0)
+	return font
 
 ## A font file of its own, so no cache is shared with another measurement.
 func _fresh_font(godot_msdf: bool) -> FontFile:

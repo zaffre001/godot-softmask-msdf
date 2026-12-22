@@ -59,6 +59,8 @@ func _run_all() -> void:
 	await _test_lines_draw_like_letters()
 	await _test_lines_draw_like_letters_in_a_mask()
 	await _test_letters_of_several_fonts()
+	await _test_joined_letters_on_several_pages()
+	await _test_bitmap_font()
 	await _test_tags_follow_the_node()
 	await _test_hdr_2d()
 	await _test_many_letters_still_batch()
@@ -105,6 +107,20 @@ func _ink(img: Image, box: Rect2i) -> int:
 			if _lit(img, x, y):
 				count += 1
 	return count
+
+## By how much two pictures differ at most, and in how many places by more than 4 of 255.
+func _apart(one: Image, other: Image) -> Vector2i:
+	var a := one.get_data()
+	var b := other.get_data()
+	var found := Vector2i.ZERO
+	if a == b:
+		return found
+	for i in a.size():
+		var here := absi(a[i] - b[i])
+		found.x = maxi(found.x, here)
+		if here > 4:
+			found.y += 1
+	return found
 
 ## How many different part-lit levels appear in a box. A smoothly antialiased edge has many; a coarsely quantized one has few.
 func _greys(img: Image, box: Rect2i) -> int:
@@ -840,6 +856,17 @@ func _calls() -> int:
 	await RenderingServer.frame_post_draw
 	return RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 
+## The draw calls of everything on the stage, each drawn alone, so that it does not matter which of them could share one.
+func _calls_one_by_one() -> int:
+	var sum := 0
+	for shown: CanvasItem in _stage.get_children():
+		for node: CanvasItem in _stage.get_children():
+			node.visible = node == shown
+		await RenderingServer.frame_post_draw
+		await RenderingServer.frame_post_draw
+		sum += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	return sum
+
 func _test_texts_batch() -> void:
 	_clear()
 	var empty := await _calls()
@@ -875,8 +902,6 @@ func _test_lines_draw_like_letters() -> void:
 			"한국<b>어 낱말</b>은 <u>줄 끝</u>에서", "<sprite=coin> <alpha=0.5>12 <s>gone</s></alpha> <link=a>link</link>",
 			"<b>bold over\ntwo lines</b> <i>and\nlean</i>",
 			"Not in the font: \uE7F0 \uE7F1 end", "e<b>\u0301</b> split"]
-	# A letter under one tag with its accent under another is still placed here
-	var own_way := words.size() - 1
 	var pictures: Array[Image] = []
 	var links: Array[Rect2] = []
 	var by_letter: Array[int] = [0, 0]
@@ -912,20 +937,12 @@ func _test_lines_draw_like_letters() -> void:
 					link = rect if link.size == Vector2.ZERO else link.merge(rect)
 				links.append(link)
 		pictures.append(await _render("lines_and_letters_%d" % forced))
-	var worst := 0
-	var off := 0
-	var a := pictures[0].get_data()
-	var b := pictures[1].get_data()
-	for i in a.size():
-		var apart := absi(a[i] - b[i])
-		worst = maxi(worst, apart)
-		if apart > 4:
-			off += 1
+	var apart := _apart(pictures[0], pictures[1])
 	# Bold letters are placed to 1/512 of a pixel, which shows on a few pixels of their edges
 	_check("text: words the text server draws come out as they do letter by letter",
-			worst <= 16 and off < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 10000,
-			"differ by up to %d, %d by more than 4" % [worst, off])
-	_check("text: and it draws all but what it cannot", by_letter[0] == (words.size() - own_way) * 2 and by_letter[1] == words.size() * 2,
+			apart.x <= 16 and apart.y < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 10000,
+			"differ by up to %d, %d by more than 4" % [apart.x, apart.y])
+	_check("text: and none is laid out letter by letter", by_letter == [0, words.size() * 2],
 			"letter by letter: %d, and %d when forced" % [by_letter[0], by_letter[1]])
 	_check("text: a link lies in the same place", links[0].size.x > 20.0 and links[0].is_equal_approx(links[1]),
 			"%s and %s" % [links[0], links[1]])
@@ -979,18 +996,10 @@ func _test_lines_draw_like_letters_in_a_mask() -> void:
 		pictures.append(await _render("lines_and_letters_masked_%d" % forced))
 	get_tree().paused = false
 	font._server_range = -1
-	var worst := 0
-	var off := 0
-	var a := pictures[0].get_data()
-	var b := pictures[1].get_data()
-	for i in a.size():
-		var apart := absi(a[i] - b[i])
-		worst = maxi(worst, apart)
-		if apart > 4:
-			off += 1
+	var apart := _apart(pictures[0], pictures[1])
 	_check("mask + text: bold and italic words the text server draws are cut and lit like single letters",
-			worst <= 16 and off < 200 and _ink(pictures[0], Rect2i(60, 40, 700, 300)) > 5000,
-			"differ by up to %d, %d by more than 4" % [worst, off])
+			apart.x <= 16 and apart.y < 200 and _ink(pictures[0], Rect2i(60, 40, 700, 300)) > 5000,
+			"differ by up to %d, %d by more than 4" % [apart.x, apart.y])
 
 ## Letters that come from a fallback font, or that found no room on the first page of an atlas, are drawn by the text server
 ## too, a stretch from one page at a time. They come out as they do letter by letter, in no more draw calls.
@@ -1039,24 +1048,168 @@ func _test_letters_of_several_fonts() -> void:
 			if forced == 0 and node.font == small:
 				several = maxi(several, (node.get("_pages") as Array).size())
 		pictures.append(await _render("several_fonts_%d" % forced))
-		calls.append(await _calls() - empty)
+		calls.append(await _calls_one_by_one() - empty * _stage.get_child_count())
 	for font: MsdfFont in [latin, small]:
 		font._server_range = -1
-	var worst := 0
-	var off := 0
-	var a := pictures[0].get_data()
-	var b := pictures[1].get_data()
-	for i in a.size():
-		var apart := absi(a[i] - b[i])
-		worst = maxi(worst, apart)
-		if apart > 4:
-			off += 1
+	var apart := _apart(pictures[0], pictures[1])
 	_check("text: letters of several fonts and pages come out as they do letter by letter",
-			worst <= 24 and off < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 10000,
-			"differ by up to %d, %d by more than 4" % [worst, off])
+			apart.x <= 24 and apart.y < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 10000,
+			"differ by up to %d, %d by more than 4" % [apart.x, apart.y])
 	_check("text: and the text server draws them all", by_letter == [0, words.size() * 2] and several > 2,
 			"letter by letter: %d, and %d when forced, from up to %d pages" % [by_letter[0], by_letter[1], several])
 	_check("text: in no more draw calls", calls[0] <= calls[1], "%d calls, and %d letter by letter" % calls)
+
+## Arabic letters join, so a word whose letters are on several pages cannot be cut where the page changes. How to draw such a
+## word is remembered, for each size and for all its neighbours.
+func _test_joined_letters_on_several_pages() -> void:
+	var font := _font("res://demo/fonts/NotoSansArabic-Regular.ttf")
+	font.atlas_size = 0
+	font.fallbacks = [load("res://demo/fonts/Inter-Regular.otf")] as Array[Font]
+	# Every letter in all its shapes, which take more than one page
+	var shapes := PackedStringArray()
+	for code in range(0x621, 0x64B):
+		shapes.append("{0} \u0640{0}\u0640 {0}\u0640 \u0640{0}".format([String.chr(code)]))
+	_clear()
+	var first := _text(" ".join(shapes), Vector2.ZERO, 20.0, Vector2(1280, 720))
+	first.font = font
+	first.autowrap = true
+	await _render()
+	var treasury := "\u0627\u0644\u062E\u0632\u0627\u0646\u0629"
+	var gold := "\u0627\u0644\u0630\u0647\u0628"
+	var words := ["<color=#80ff80>%s</color> 12" % treasury, "<b>%s</b> %s." % [gold, treasury], "<size=17>%s</size> %s 1" % [treasury, treasury],
+			"<u>%s Gold</u>\n%s" % [gold, gold], "%s<color=#ff8040>%s</color>" % [treasury, gold],
+			"\u0628<b>\u064E</b>\u062A <size=40>\u0628\u064E\u062A</size>"]
+	var pictures: Array[Image] = []
+	var calls: Array[int] = []
+	var by_letter: Array[int] = [0, 0]
+	var several := 0
+	var placed := 0
+	for forced in 2:
+		_clear()
+		font.get_font()
+		font._server_range = 0 if forced == 1 else -1
+		var empty := await _calls()
+		for i in words.size() * 2:
+			var node := MsdfText.new()
+			node.font = font
+			node.text = words[i / 2]
+			node.font_size = 30.0 if i % 4 < 2 else 26.0
+			node.color = Color(1.0, 0.9, 0.5, 0.5)
+			node.position = Vector2(10 + (i % 4) * 318, 6 + (i / 4) * 142)
+			node.size = Vector2(300, 130)
+			if i % 2 == 1:
+				node.shadow_color = Color(1, 0, 0, 0.7)
+				node.shadow_offset = Vector2(4, 4)
+			_stage.add_child(node)
+			node.get_text_size()
+			if (node.get("_line_starts") as PackedVector2Array).is_empty():
+				by_letter[forced] += 1
+			if forced == 0:
+				several = maxi(several, (node.get("_pages") as Array).size())
+				placed += (node.get("_letters") as Array).size()
+		pictures.append(await _render("joined_letters_%d" % forced))
+		calls.append(await _calls_one_by_one() - empty * _stage.get_child_count())
+	font._server_range = -1
+	var apart := _apart(pictures[0], pictures[1])
+	_check("text: words whose joined letters are on several pages come out as they do letter by letter",
+			apart.x <= 24 and apart.y < 100 and _ink(pictures[0], Rect2i(0, 0, 1280, 720)) > 5000,
+			"differ by up to %d, %d by more than 4" % [apart.x, apart.y])
+	_check("text: and none is laid out letter by letter", by_letter == [0, words.size() * 2] and several > 1 and placed > 10,
+			"%d, and %d when forced, from up to %d pages" % [by_letter[0], by_letter[1], several])
+	_check("text: in no more draw calls either", calls[0] <= calls[1], "%d calls, and %d letter by letter" % calls)
+
+## A font of pictures of "A", "B" and "C", 16 pixels high.
+func _bitmap_font() -> FontFile:
+	var sheet := Image.create(64, 32, false, Image.FORMAT_RGBA8)
+	sheet.fill(Color(1, 1, 1, 0))
+	for i in 3:
+		for y in 12:
+			for x in 10:
+				# A frame, a filled box and a slope, each with half-clear texels
+				var lit: float = [1.0 if x < 2 or x > 7 or y < 2 or y > 9 else 0.0, 1.0 if x > 0 else 0.5,
+						1.0 if x > y else (0.5 if x == y else 0.0)][i]
+				sheet.set_pixel(1 + i * 12 + x, 1 + y, Color(1, 1, 1, lit))
+	var font := FontFile.new()
+	var size := Vector2i(16, 0)
+	font.fixed_size = 16
+	font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+	font.set_texture_image(0, size, 0, sheet)
+	font.set_cache_ascent(0, 16, 13.0)
+	font.set_cache_descent(0, 16, 3.0)
+	for code in [0x20, 0x41, 0x42, 0x43]:
+		var i: int = code - 0x41
+		font.set_glyph_advance(0, 16, code, Vector2(11.0 if i >= 0 else 5.0, 0.0))
+		font.set_glyph_offset(0, size, code, Vector2(0, -12))
+		font.set_glyph_size(0, size, code, Vector2(10, 12) if i >= 0 else Vector2.ZERO)
+		font.set_glyph_uv_rect(0, size, code, Rect2(1 + i * 12, 1, 10, 12) if i >= 0 else Rect2())
+		font.set_glyph_texture_idx(0, size, code, 0)
+	return font
+
+## A bitmap font has pictures of its letters. They are drawn as a Label draws them, alone or among the letters of others.
+func _test_bitmap_font() -> void:
+	_clear()
+	var source := _bitmap_font()
+	var font := MsdfFont.new()
+	font.source = source
+	var pictures: Array[Image] = []
+	var modes := {"at its own size": TextServer.FIXED_SIZE_SCALE_DISABLE, "scaled": TextServer.FIXED_SIZE_SCALE_ENABLED}
+	for name: String in modes:
+		source.fixed_size_scale_mode = modes[name]
+		font.source = null
+		font.source = source
+		for with_label in 2:
+			_clear()
+			for i in 3:
+				var node: Control = Label.new() if with_label == 1 else MsdfText.new()
+				node.set("text", ["ABC CAB", "A B", "CCC BA"][i])
+				if node is Label:
+					node.add_theme_font_override("font", source)
+					node.add_theme_font_size_override("font_size", 16 + i * 16)
+					node.add_theme_color_override("font_color", Color(1, 0.8, 0.2, 0.7))
+				else:
+					node.set("font", font)
+					node.set("font_size", 16.0 + i * 16.0)
+					node.set("color", Color(1, 0.8, 0.2, 0.7))
+				node.position = Vector2(20, 20 + i * 90)
+				node.size = Vector2(500, 80)
+				_stage.add_child(node)
+			pictures.append(await _render("bitmap_font_%d" % pictures.size()))
+		var apart := _apart(pictures[-2], pictures[-1])
+		_check("text: a bitmap font is drawn as a Label draws it, " + name,
+				apart.x <= 2 and _ink(pictures[-2], Rect2i(0, 0, 520, 300)) > 500, "differ by up to %d" % apart.x)
+
+	# An icon out of a bitmap font in a text of letters, and Korean, which a bitmap font lacks
+	_clear()
+	source.fixed_size_scale_mode = TextServer.FIXED_SIZE_SCALE_DISABLE
+	var icons := _bitmap_font()
+	icons.set_glyph_advance(0, 16, 0xE001, Vector2(11, 0))
+	icons.set_glyph_offset(0, Vector2i(16, 0), 0xE001, Vector2(0, -12))
+	icons.set_glyph_size(0, Vector2i(16, 0), 0xE001, Vector2(10, 12))
+	icons.set_glyph_uv_rect(0, Vector2i(16, 0), 0xE001, Rect2(13, 1, 10, 12))
+	icons.set_glyph_texture_idx(0, Vector2i(16, 0), 0xE001, 0)
+	var latin := _font("res://demo/fonts/Inter-Regular.otf")
+	latin.fallbacks = [icons] as Array[Font]
+	font.source = null
+	font.source = source
+	font.fallbacks = [load("res://demo/fonts/LevelUp-Bold.ttf")] as Array[Font]
+	var empty := await _calls()
+	var whole := 0
+	for i in 20:
+		var node := MsdfText.new()
+		node.font = latin if i % 2 == 0 else font
+		node.text = "Gold \uE001 12 \uE001" if i % 2 == 0 else "AB 한국 C 어 A"
+		node.font_size = 24.0
+		node.autowrap = false
+		node.position = Vector2(20 + (i % 4) * 310, 20 + (i / 4) * 60)
+		_stage.add_child(node)
+		node.get_text_size()
+		whole += int(not (node.get("_line_starts") as PackedVector2Array).is_empty())
+	var calls := await _calls() - empty
+	var img := await _render("bitmap_font_mixed")
+	var icon := _count_colour(img, Rect2i(76, 20, 18, 40), Color.WHITE)
+	# The picture has 9 by 12 lit texels. A box with the number of a character that is missing would be larger
+	_check("text: an icon from a bitmap font is drawn among letters", icon == 108, "%d lit" % icon)
+	_check("text: in one call for each font", calls <= 40 and whole == 20, "%d calls for 20 texts, %d in pieces" % [calls, whole])
 
 ## A text that is made does its work once, when it is first drawn, and sends only what differs from what the shader takes for a
 ## text that sent nothing. One that leaves the tree and comes back does none, unless all were told to build again.

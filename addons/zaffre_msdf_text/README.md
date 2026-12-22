@@ -95,7 +95,7 @@ A glow starts at the outer edge of the outline, so `outline_width + glow_width` 
 ## Limits
 
 - No input field, no auto-sizing, no ellipsis or page overflow, and no `<table>`, `<font>` or `<sup>`.
-- No vertical text and no colour emoji. A bitmap font draws, but without a distance field, so it takes no outline or glow.
+- No vertical text and no colour emoji. A bitmap font is drawn as a `Label` draws it, without a distance field, so it takes no outline, shadow or glow.
 - Bold and italic grow and lean the one font rather than loading a bold or italic file.
 
 [Full documentation and pictures](https://github.com/zaffre001/godot-softmask-msdf) · MIT

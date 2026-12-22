@@ -238,12 +238,12 @@ Each letter is a textured rectangle, the draw command Godot batches for the lett
 Anything else drawn between them, such as a panel's style box, starts a new call, as it does between `Label`s.
 
 - The outline and the shadow of each text are instance uniforms, so changing `outline_width`, `outline_color`, `shadow_spread` or `shadow_blur` lays nothing out again, and they can be animated every frame. They are set on the rendering server and are not saved in the scene; the inspector still lists them under Instance Shader Parameters, where a change is written over by the next build. Godot gives every node that has them 16 of the 65,536 slots in `rendering/limits/global_shader_variables/buffer_size`, so about 4,000 texts can exist at once, fewer when 3D nodes use instance uniforms too. Raise that setting for more.
-- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: about 0.7 ms for 3,500 characters with a shadow, on the test machine. Laying the same text out again after a change takes 1.2 to 1.4 ms, and a short line such as "Gold 1,250" about 14 µs for both, about what a `Label` takes; see [Speed](#compared-with-godots-own-nodes). The text server hands the letters over a line at a time, or a stretch at a time where a line has tags, letters from a fallback font, or letters on more than one atlas page. Such a line takes longer, 40 to 60 µs with a word from a fallback font. A few texts are still laid out letter by letter, which looks the same and takes longer again; [the benchmark notes](docs/benchmark.md) name them.
+- A text hands its letters to the rendering server whenever it redraws, which is on a change and not every frame: about 0.7 ms for 3,500 characters with a shadow, on the test machine. Laying the same text out again after a change takes 1.2 to 1.4 ms, and a short line such as "Gold 1,250" about 14 µs for both, about what a `Label` takes; see [Speed](#compared-with-godots-own-nodes). The text server hands the letters over a line at a time, or a stretch at a time where a line has tags, letters from a fallback font, or letters on more than one atlas page. Such a line takes longer, 40 to 60 µs with a word from a fallback font. Some stretches it hands over letter by letter, which looks the same and takes longer again; [the benchmark notes](docs/benchmark.md) name them.
 
 ### Limits
 
 - No input field, no auto-sizing, no ellipsis or page overflow, and no `<table>`, `<font>` or `<sup>`.
-- No vertical text and no colour emoji. A bitmap font draws, but without a distance field, so it does not take an outline or a glow.
+- No vertical text and no colour emoji. A bitmap font is drawn as a `Label` draws it, without a distance field, so it takes no outline, shadow or glow.
 - Bold and italic grow and lean the one font rather than loading a bold or italic file.
 
 ## Compared with Godot's own nodes
@@ -293,12 +293,12 @@ Each panel holds a rectangle and a label. An outline splits a `Label` into two p
 | | `Label` | `Label`, Godot's MSDF | `RichTextLabel` | MSDF Text |
 |---|---|---|---|---|
 | Draw calls, outlined | 2,000 | 1 on Compatibility, 2,000 on Forward+ and Mobile | 2,000 | 1 |
-| Main thread, standing still, ms | under 0.2 | under 0.2 | under 0.2 | under 0.2 |
-| Main thread, moving, ms | 0.9 to 1.6 | 1.1 to 1.6 | 2.2 to 2.7 | 1.2 to 1.8 |
-| Main thread, a new text every frame, ms | 21 to 27 | 20 to 27 | 31 to 48 | 22 to 30 |
-| From making them to the first frame drawn, ms | 71 to 93 | 93 to 109 | 106 to 155 | 66 to 112 |
-| The same, outlined, ms | 127 to 156 | 125 to 143 | 118 to 177 | 74 to 84 |
-| Render CPU, outlined, Compatibility, ms | 32.1 | 9.0 | 26.7 | 5.4 |
+| Main thread, standing still, ms | up to 0.2 | up to 0.2 | up to 0.2 | up to 0.2 |
+| Main thread, moving, ms | 1.8 to 2.0 | 1.8 to 2.0 | 3.0 to 3.3 | 2.0 to 2.2 |
+| Main thread, a new text every frame, ms | 29 to 36 | 31 to 34 | 54 to 61 | 33 to 39 |
+| From making them to the first frame drawn, ms | 100 to 129 | 116 to 146 | 139 to 183 | 99 to 108 |
+| The same, outlined, ms | 139 to 184 | 152 to 237 | 172 to 244 | 98 to 122 |
+| Render CPU, outlined, Compatibility, ms | 40.8 | 13.7 | 41.8 | 8.3 |
 
 Standing still or moving, the four cost the main thread about the same. Outlined, MSDF Text spends less of the rendering server's time than a `Label`, because it is one draw call where the `Label`s are two thousand. A change of text takes about as long as a `Label`'s, 14 µs for a short line, and so does making a new text. Tags add to that: about 35 µs for a line with one coloured word. Letters from a fallback font add more: 40 to 60 µs for a line with one word from there. The GPU was software, where a distance field costs more per pixel than a bitmap and an outlined MSDF Text costs no more than an outlined `Label`; those times say little about a real GPU.
 
@@ -307,7 +307,7 @@ Not measured: how far the drawn edges are from the outlines in the font, and spe
 ## Test environment
 
 - Godot 4.8-stable on Linux at 1280 x 720, on all three renderers: **Compatibility** (OpenGL 3.3), **Forward+** and **Mobile** (Vulkan 1.4).
-- 119 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, forty texts in ten outline styles in one draw call, and forty of every kind of tag, and still one when their letters would need more than one of Godot's atlas pages, a text without a light effect doing no work per frame, the light effects' clock moving with the tree, stopping while it is paused and taking a time set while paused, inside a mask too, modulate fading outlines and shadows with the face, outlines restyled without a new layout, instance uniforms kept out of saved scenes, text cut by a mask and keeping its outline there, how many greys an edge keeps at a given distance range, that the edge fades over the same width at any angle, that words come out the same whether the text server draws them a line at a time or this addon a letter at a time, in a mask and under a light effect too, and with letters from several fonts and atlas pages, in no more draw calls, that a tag follows its node when the colour or size of that changes, that letters keep their colours in a viewport with HDR 2D, and that a text draws what was set before it was in the tree, is not laid out again when it leaves the tree and comes back, and wraps at a width it was given outside it.
+- 126 checks in `tests/run_tests.gd` pass on each of the three. They render for real and read the pixels back: mask shapes, nesting, edge blur, picture masks sharp and blurred, hit testing, materials taken and given back, liquid glass and that a scaled panel bends and blurs by its own pixels, text crispness at 1x and 6x, square corners at 20x, outlines, shadows, rich text, bidirectional text, wrapping, Korean words kept whole, inline pictures on any line and at the height of capitals, links, style sheets, forty texts in ten outline styles in one draw call, and forty of every kind of tag, and still one when their letters would need more than one of Godot's atlas pages, a text without a light effect doing no work per frame, the light effects' clock moving with the tree, stopping while it is paused and taking a time set while paused, inside a mask too, modulate fading outlines and shadows with the face, outlines restyled without a new layout, instance uniforms kept out of saved scenes, text cut by a mask and keeping its outline there, how many greys an edge keeps at a given distance range, that the edge fades over the same width at any angle, that words come out the same whether the text server draws them a line at a time or this addon a letter at a time, in a mask and under a light effect too, and with letters from several fonts and atlas pages, joined Arabic ones among them, in no more draw calls, that a bitmap font comes out as in a `Label`, that a tag follows its node when the colour or size of that changes, that letters keep their colours in a viewport with HDR 2D, and that a text draws what was set before it was in the tree, is not laid out again when it leaves the tree and comes back, and wraps at a width it was given outside it.
 - The nine demo pages come out the same on the three, with three exceptions. Elsewhere no pixel differs by more than 7 of 255 on any channel, apart from 7 single pixels on the edges of masks (up to 42). The light effects follow the clock, so two runs on one renderer already differ. Blurred glass differs on Forward+, by up to 87 of 255, inside the blurred panels and nowhere else: the blur reads the smaller mipmaps of the screen copy, and Forward+ makes those in its own way. Mobile matches Compatibility there to within 3. The batching page counts each renderer's own draw calls and names it, so its numbers and its last line differ; its texts match to within 2.
 - The GPU was software throughout: Mesa llvmpipe for OpenGL, lavapipe for Vulkan, under Xvfb. A real driver has not been tried, and a software rasteriser is forgiving about precision and about the limits a driver of its own would have.
 - Phones, the web export and XR have not been tested.
@@ -319,8 +319,8 @@ This repository is a Godot project with both addons inside. Open it in Godot to 
 
 ```bash
 godot --path . --headless --import
-godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn
-godot --path . --resolution 1280x720 --quit-after 400 res://tests/run_tests.tscn -- --shots
+godot --path . --resolution 1280x720 --quit-after 600 res://tests/run_tests.tscn
+godot --path . --resolution 1280x720 --quit-after 600 res://tests/run_tests.tscn -- --shots
 godot --path . --resolution 3200x1800 --quit-after 600 res://demo/shots.tscn -- -o docs -w 1600
 godot --path . --resolution 1280x720 --quit-after 600 res://tests/measure.tscn
 godot --path . --resolution 1280x720 res://tests/benchmark.tscn -- --out benchmark.md

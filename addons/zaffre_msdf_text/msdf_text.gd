@@ -11,9 +11,12 @@ extends Control
 ## whatever their style.
 ##
 ## The text server hands the letters over a line at a time, or a stretch at a time where a line has more than one look, font or
-## page of an atlas. This node places each letter itself only where a stretch cannot be drawn alone: in a bitmap font, where
-## one letter belongs to two tags, and in Arabic and the like with joined letters on different pages. That looks the same and
-## takes longer to lay out.
+## page of an atlas. Where a stretch cannot be drawn alone, this node hands over its letters one by one: where one letter
+## belongs to two tags, and in Arabic and the like with joined letters on different pages. It remembers where the letters of
+## such a word go. Only a line for which that does not work either is read letter by letter every time. That looks the same
+## and takes longer to lay out.
+##
+## Bitmap fonts are drawn as [Label] draws them, with no outline and no shadow.
 ##
 ## Outlines, shadows and glows reach at most half of the distance range of the font. [method MsdfFont.reach] says how far that
 ## is at a given size.
@@ -34,6 +37,14 @@ const BOLD_GROWTH := 0.035
 ## msdf_text.gdshaderinc). It leaves them 1/512 of a pixel of precision, and a text must not go on for half of this both to
 ## the right and down: any letter that far out is taken for a bold one.
 const BOLD_SHIFT := 16384.0
+## The pictures of a bitmap font start on whole pixels. This is added to where a letter goes, so that 79.9999 is 80 px.
+const ROUNDING := 1.0 / 256.0
+## The same as BOLD_SHIFT for the letters of a bitmap font: this far to the right and up.
+const BITMAP_SHIFT := Vector2(BOLD_SHIFT + ROUNDING, -BOLD_SHIFT + ROUNDING)
+## In place of the number of a line, for a piece that is drawn letter by letter.
+const LETTERS := 1 << 30
+## How many sizes of a word are remembered.
+const MOST_SIZES := 16
 ## What the shader takes for the instance uniforms of a text that was sent none (see msdf_text.gdshaderinc): the outline and
 ## shadow of a text as it is made, in a font at its defaults. So a text left at those sends nothing.
 const UNSENT_SHAPE := Vector4(16.0, 2.24, 0.0, 0.0)
@@ -231,7 +242,13 @@ var _run_leans := PackedInt32Array()
 var _leans: Array[Transform2D] = [Transform2D.IDENTITY]
 # The atlases among _run_textures that hold pictures of letters rather than distance fields
 var _bitmap_atlases: Array[RID] = []
-# Where each line starts on its baseline, when the text server draws the text a line at a time and there are no quads
+# Where the runs of each atlas end when letters are placed here: those of the shadows on each of _pages, from the last to the
+# first, and then those of the letters, from the first to the last. Empty when there are underlines and pictures alone.
+var _run_slots := PackedInt32Array()
+# The run that the quads being put in order may go on with, at the earliest
+var _first_run := 0
+var _lean_ids: Dictionary = {}
+# Where each line starts on its baseline. Empty when every letter is placed here
 var _line_starts := PackedVector2Array()
 # With tags or more than one font, the pieces of those lines that have one look and one atlas each: the number of the line it
 # is in and where that starts, what of the line it is, from x to y along it, how it looks, and the page of an atlas it is
@@ -243,12 +260,20 @@ var _piece_looks: Array[Look] = []
 var _piece_pages: Array[MsdfFont.Page] = []
 # The pieces among them that were laid out as lines of their own (see _set_apart). Their numbers go down from -1
 var _own_lines: Array[RID] = []
-# The pages those pieces are drawn from, in the order they are drawn: the one with the most letters first
+# Those that are drawn letter by letter. In place of a line they have LETTERS, and their span starts with the place in here
+var _letters: Array[Letters] = []
+# The pages the letters are drawn from, in the order they are drawn: the one with the most letters first
 var _pages: Array[MsdfFont.Page] = []
 # Kept from build to build, so a new text needs no new paragraph
 var _para: TextParagraph = null
 # The size the last build laid the text out in
 var _built_for := Vector2(-1.0, -1.0)
+# The text server draws whole lines, each in the look of plain text
+var _whole := false
+# The text that is being laid out has letters that are placed here
+var _placing := false
+# The source font of the last build is made of pictures of its letters
+var _pictured := false
 # What the rendering server and the material were last given, so they are sent again only when they change
 var _sent_shape := UNSENT_SHAPE
 var _sent_outline := UNSENT_OUTLINE
@@ -367,6 +392,16 @@ func _draw() -> void:
 	# marked and one that is not cannot share a batch, and without the mark Godot reads the atlas as colours, which it
 	# converts in a viewport with HDR 2D, so that the distances come out wrong. A bitmap letter is a colour and has no mark.
 	var item := get_canvas_item()
+	if not _run_slots.is_empty():
+		var count := _pages.size()
+		var from := 0
+		for i in _run_slots.size():
+			var shadows := i < count
+			if not shadows or shadow_color.a > 0.0:
+				_draw_pieces(item, _pages[count - 1 - i if shadows else i - count], shadows)
+			_draw_quads(item, from, _run_slots[i])
+			from = _run_slots[i]
+		return
 	if not _piece_looks.is_empty():
 		if shadow_color.a > 0.0:
 			# From the last atlas to the first, so that the shadows of the first and its letters are one batch
@@ -375,8 +410,14 @@ func _draw() -> void:
 			if _pages.is_empty():
 				_draw_pieces(item, null, true)
 		_draw_pieces(item, _pages[0] if not _pages.is_empty() else null, false)
-	elif not _line_starts.is_empty():
+	elif _whole:
 		var ts := TextServerManager.get_primary_interface()
+		if _pictured:
+			RenderingServer.canvas_item_add_set_transform(item, Transform2D(0.0, -BITMAP_SHIFT))
+			for line in _line_starts.size():
+				ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line] + BITMAP_SHIFT, -1.0, -1.0, color)
+			RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
+			return
 		var shadow := Color(shadow_color, -shadow_color.a * color.a)
 		if shadow.a < 0.0:
 			for line in _line_starts.size():
@@ -384,16 +425,17 @@ func _draw() -> void:
 		for line in _line_starts.size():
 			ts.shaped_text_draw(_para.get_line_rid(line), item, _line_starts[line], -1.0, -1.0, color)
 	if not _rects.is_empty():
-		_draw_quads(item)
+		_draw_quads(item, 0, _run_ends.size())
 	for i in range(1, _pages.size()):
 		_draw_pieces(item, _pages[i], false)
 
-func _draw_quads(item: RID) -> void:
+## Draws the quads of some of the runs, from [param first] up to [param end].
+func _draw_quads(item: RID, first: int, end: int) -> void:
 	# An italic letter is leaned by a transform, which Godot keeps with each rectangle without breaking the batch
 	var distance_range := float(font._drawn_range()) if font != null else 0.0
 	var lean := 0
-	var start := 0
-	for run in _run_ends.size():
+	var start := _run_ends[first - 1] if first > 0 else 0
+	for run in range(first, end):
 		var texture := _run_textures[run]
 		if _run_leans[run] != lean:
 			lean = _run_leans[run]
@@ -426,6 +468,10 @@ func _draw_quads(item: RID) -> void:
 func _draw_pieces(item: RID, page: MsdfFont.Page, shadows: bool) -> void:
 	var ts := TextServerManager.get_primary_interface()
 	var offset := shadow_offset if shadows else Vector2.ZERO
+	var bitmap := page.is_bitmap if page != null else _pictured
+	# These take no shadow, and do not grow bold
+	if bitmap and shadows:
+		return
 	var placed := true
 	for i in _piece_looks.size():
 		if page != null and _piece_pages[i] != page:
@@ -437,11 +483,11 @@ func _draw_pieces(item: RID, page: MsdfFont.Page, shadows: bool) -> void:
 				continue
 			tint = Color(look.shadow, -look.shadow.a)
 		var at := _piece_starts[i] + offset
-		var shift := BOLD_SHIFT if look.bold else 0.0
-		if look.slant != 0.0 or look.bold:
-			# Leans about the baseline, and moves bold letters back from where they are drawn
+		var shift := BITMAP_SHIFT if bitmap else (Vector2(BOLD_SHIFT, BOLD_SHIFT) if look.bold else Vector2.ZERO)
+		if look.slant != 0.0 or shift.x > 0.0:
+			# Leans about the baseline, and moves bold letters and pictures of letters back from where they are drawn
 			RenderingServer.canvas_item_add_set_transform(item, Transform2D(Vector2(1.0, 0.0), Vector2(-look.slant, 1.0),
-					Vector2(look.slant * (at.y + shift) - shift, -shift)))
+					Vector2(look.slant * (at.y + shift.y) - shift.x, -shift.y)))
 			placed = false
 		elif not placed:
 			RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
@@ -449,8 +495,11 @@ func _draw_pieces(item: RID, page: MsdfFont.Page, shadows: bool) -> void:
 		var span := _piece_spans[i]
 		# The paragraph is asked for its line each time, as it may lay its lines out again
 		var number := _piece_lines[i]
+		if number == LETTERS:
+			_letters[int(span.x)].draw(item, at + shift, tint, float(font._drawn_range()))
+			continue
 		var line := _para.get_line_rid(number) if number >= 0 else _own_lines[-1 - number]
-		ts.shaped_text_draw(line, item, at + Vector2(shift, shift), span.x, span.y, tint)
+		ts.shaped_text_draw(line, item, at + shift, span.x, span.y, tint)
 	if not placed:
 		RenderingServer.canvas_item_add_set_transform(item, Transform2D.IDENTITY)
 
@@ -560,7 +609,8 @@ func _build() -> void:
 	_dirty = false
 	_built_for = size
 	_line_starts.clear()
-	if not _piece_looks.is_empty():
+	_whole = false
+	if not _pages.is_empty() or not _piece_looks.is_empty():
 		_clear_pieces()
 	if not _rects.is_empty():
 		_rects.clear()
@@ -570,7 +620,9 @@ func _build() -> void:
 		_run_textures.clear()
 		_run_leans.clear()
 		_leans.resize(1)
+		_lean_ids.clear()
 		_bitmap_atlases.clear()
+		_run_slots.clear()
 	_link_rects.clear()
 	_text_size = Vector2.ZERO
 	if font == null or text.is_empty():
@@ -681,134 +733,144 @@ func _build() -> void:
 		y += ascent + para.get_line_descent(line) + line_spacing
 	_text_size = Vector2(widest, maxf(y - line_spacing, 0.0))
 	var shift := _vertical_shift()
-	if by_line or by_piece:
-		for line in line_count:
-			var start := Vector2(origins[line], baselines[line]) + shift
-			_line_starts.append(start)
-			# So far out, the shader would not know a bold letter
-			by_piece = by_piece and not (bold and minf(start.x, start.y) < BOLD_SHIFT * -0.4)
-		if by_line:
-			return
-		# Underlines and pictures, which are drawn over the letters
-		var extras := _take_bucket(RID(), Vector2.ONE) if decorated or not objects.is_empty() else null
-		var cut := by_piece
-		if by_piece:
-			var shifting := (not one_page or font._has_shifting()) and _is_shifting(text)
-			if one_page and not shifting:
-				_cut_by_look(starts, ends, looks, extras)
-			else:
-				cut = _cut_by_stretch("".join(parts), shifting, starts, ends, looks, extras)
-		if extras != null:
-			if cut:
-				_place_sprites(objects, extras)
-				_order([], extras, base_font)
-			_give_back(extras)
-		if cut:
-			return
-		_clear_pieces()
-		_line_starts.clear()
-		_link_rects.clear()
-
-	var ts := TextServerManager.get_primary_interface()
-	var buckets: Array[Bucket] = []
-	var by_texture: Dictionary = {}
-	# Underlines and pictures sample no atlas. They are drawn with the atlas most letters use, in _order
-	var loose := _take_bucket(RID(), Vector2.ONE)
-	var shadowed := shadow_color.a > 0.0
-	var bucket := loose
-	var bucket_texture := RID()
-	var known_fonts: Dictionary = font._glyphs
-	var known_here: Dictionary = {}
-	var font_rid := RID()
-	# The leans of italic letters, by slant and the line they lean about
-	var lean_ids: Dictionary = {}
 	for line in line_count:
-		var rid := para.get_line_rid(line)
-		var origin := Vector2(origins[line], baselines[line]) + shift
-		var baseline := origin.y
-		var pen := origin.x
-		# The look changes only where the run does, so the run of each letter is looked up only then
-		var span_count := ts.shaped_get_span_count(rid)
-		var span := -2
-		var look: Look = null
-		var lean := 0
-		var shadow_lean := 0
-		for g: Dictionary in ts.shaped_text_get_glyphs(rid):
-			var span_here: int = g.get("span_index", -1)
-			if span_here != span:
-				span = span_here
-				look = null
-				if span >= 0 and span < span_count:
-					var meta: Variant = ts.shaped_get_span_meta(rid, span)
-					if meta is int and meta >= 0 and meta < looks.size():
-						look = looks[meta]
-				if look == null:
-					look = _base_look
-				lean = 0
-				shadow_lean = 0
-				if look.slant != 0.0:
-					lean = _lean_id(lean_ids, look.slant, baseline)
-					shadow_lean = _lean_id(lean_ids, look.slant, baseline + shadow_offset.y) if shadowed else 0
-			var advance: float = g["advance"]
-			var glyph_font: RID = g["font_rid"]
-			var index: int = g["index"]
-			var repeat := maxi(int(g.get("repeat", 1)), 1)
-			if not glyph_font.is_valid() or index == 0:
-				pen += advance * repeat
-				continue
-			if glyph_font != font_rid:
-				font_rid = glyph_font
-				known_here = known_fonts.get(font_rid, {})
-				known_fonts[font_rid] = known_here
-			var glyph_size: int = g["font_size"]
-			var key := (glyph_size << 32) | index
-			var glyph: Glyph = known_here.get(key)
-			if glyph == null:
-				glyph = _ask_glyph(ts, glyph_font, Vector2i(glyph_size, 0), index)
-				known_here[key] = glyph
-			var nudge: Vector2 = g["offset"]
-			for _r in repeat:
-				if glyph.drawn == QUAD:
-					if glyph.texture != bucket_texture:
-						bucket_texture = glyph.texture
-						bucket = by_texture.get(bucket_texture.get_id())
-						if bucket == null:
-							bucket = _take_bucket(bucket_texture, glyph.atlas)
-							by_texture[bucket_texture.get_id()] = bucket
-							if not glyph.is_msdf:
-								_bitmap_atlases.append(bucket_texture)
-							buckets.append(bucket)
-					# The distance range, how far bold grows the letter and how far the outline and the shadow may reach all
-					# follow from the font's settings and the size the quad is drawn at, which the shader reads off the quad
-					var at := Rect2(glyph.rect.position + Vector2(pen, baseline) + nudge, glyph.rect.size)
-					var region := glyph.region
-					if shadowed and glyph.is_msdf:
-						bucket.shadow_rects.append(Rect2(at.position + shadow_offset, at.size))
-						bucket.shadow_regions.append(Rect2(region.position.x + glyph.lift * look.code, region.position.y,
-								region.size.x, region.size.y))
-						bucket.shadow_tints.append(Color(look.shadow, -look.shadow.a))
-						bucket.shadow_leans.append(shadow_lean)
-					var code := look.code if glyph.is_msdf else KIND_BITMAP
-					bucket.rects.append(at)
-					bucket.regions.append(Rect2(region.position.x + glyph.lift * code, region.position.y, region.size.x,
-							region.size.y))
-					bucket.tints.append(look.face)
-					bucket.leans.append(lean)
-					if lean != 0:
-						bucket.leaned = true
-				if glyph.drawn != NOTHING and look.decorated and advance > 0.0:
-					_decorate(loose, look, pen, baseline, advance)
-				pen += advance
-		# the pictures in this line
-		if not objects.is_empty():
-			for key: Variant in para.get_line_objects(line):
-				if objects.has(key):
-					# The object's rect in the line: x from the start of the line, y from its baseline
-					_place_sprite(loose, ts.shaped_text_get_object_rect(rid, key), objects[key], origin)
-	_order(buckets, loose, base_font)
-	_give_back(loose)
-	for used in buckets:
-		_give_back(used)
+		_line_starts.append(Vector2(origins[line], baselines[line]) + shift)
+	_pictured = font._source_face != null and font._source_face.is_bitmap
+	if (bold or _pictured) and _is_far(_pictured):
+		by_piece = false
+		if by_line and _pictured:
+			by_line = false
+			looks.append(_look_of(Tags.default_style(font_size, color)))
+	if by_line:
+		_whole = true
+		return
+	# Underlines and pictures, which are drawn over the letters
+	var extras := _take_bucket(RID(), Vector2.ONE) if decorated or not objects.is_empty() else null
+	_placing = false
+	if by_piece:
+		var shifting := (not one_page or font._has_shifting()) and _is_shifting(text)
+		if one_page and not shifting:
+			_cut_by_look(starts, ends, looks, extras)
+		else:
+			_cut_by_stretch("".join(parts), shifting, starts, ends, looks, extras)
+	else:
+		for line in line_count:
+			_place_line(line, looks, extras)
+	if not objects.is_empty():
+		_place_sprites(objects, extras)
+	_sort_pages()
+	if _placing and extras == null:
+		extras = _take_bucket(RID(), Vector2.ONE)
+	if extras != null:
+		_order(extras, base_font)
+		_give_back(extras)
+	if _piece_looks.is_empty():
+		_line_starts.clear()
+
+## Whether a line starts so far out that the shader would not know a letter that is drawn away from its place: a bold one, or
+## the picture of one.
+func _is_far(bitmap: bool) -> bool:
+	for start in _line_starts:
+		if start.x < BOLD_SHIFT * -0.4 or (start.y > BOLD_SHIFT * 0.4 if bitmap else start.y < BOLD_SHIFT * -0.4):
+			return true
+	return false
+
+## Places every letter of a line here, for a line that cannot be left to the text server.
+func _place_line(line: int, looks: Array[Look], loose: Bucket) -> void:
+	var ts := TextServerManager.get_primary_interface()
+	var rid := _para.get_line_rid(line)
+	var baseline := _line_starts[line].y
+	var pen := _line_starts[line].x
+	var shadowed := shadow_color.a > 0.0
+	var page: MsdfFont.Page = null
+	var bucket: Bucket = null
+	# The look changes only where the run does, so the run of each letter is looked up only then
+	var span_count := ts.shaped_get_span_count(rid)
+	var span := -2
+	var look: Look = null
+	var lean := 0
+	var shadow_lean := 0
+	for g: Dictionary in ts.shaped_text_get_glyphs(rid):
+		var span_here: int = g.get("span_index", -1)
+		if span_here != span:
+			span = span_here
+			look = null
+			if span >= 0 and span < span_count:
+				var meta: Variant = ts.shaped_get_span_meta(rid, span)
+				if meta is int and meta >= 0 and meta < looks.size():
+					look = looks[meta]
+			if look == null:
+				look = _base_look if _base_look != null else looks[0]
+			lean = 0
+			shadow_lean = 0
+			if look.slant != 0.0:
+				lean = _lean_id(look.slant, baseline)
+				shadow_lean = _lean_id(look.slant, baseline + shadow_offset.y) if shadowed else 0
+		var advance: float = g["advance"]
+		var repeat := maxi(int(g.get("repeat", 1)), 1)
+		var glyph := _glyph_of(ts, g)
+		if glyph == null:
+			pen += advance * repeat
+			continue
+		var nudge: Vector2 = g["offset"]
+		for _r in repeat:
+			if glyph.drawn == QUAD:
+				if glyph.page != page:
+					page = glyph.page
+					bucket = _bucket_on(glyph)
+				page.count += 1
+				# The distance range, how far bold grows the letter and how far the outline and the shadow may reach all
+				# follow from the font's settings and the size the quad is drawn at, which the shader reads off the quad
+				var place := Vector2(pen, baseline) + nudge
+				if glyph.snaps:
+					# As the text server draws them, so that their pixels fall on those of the node
+					place = Vector2(floorf(place.x + glyph.bias + ROUNDING), floorf(place.y + ROUNDING))
+				var at := Rect2(glyph.rect.position + place, glyph.rect.size)
+				var region := glyph.region
+				if shadowed and glyph.is_msdf:
+					bucket.shadow_rects.append(Rect2(at.position + shadow_offset, at.size))
+					bucket.shadow_regions.append(Rect2(region.position.x + glyph.lift * look.code, region.position.y,
+							region.size.x, region.size.y))
+					bucket.shadow_tints.append(Color(look.shadow, -look.shadow.a))
+					bucket.shadow_leans.append(shadow_lean)
+				var code := look.code if glyph.is_msdf else KIND_BITMAP
+				bucket.rects.append(at)
+				bucket.regions.append(Rect2(region.position.x + glyph.lift * code, region.position.y, region.size.x,
+						region.size.y))
+				bucket.tints.append(look.face)
+				bucket.leans.append(lean)
+				if lean != 0:
+					bucket.leaned = true
+			if glyph.drawn != NOTHING and look.decorated and advance > 0.0:
+				_decorate(loose, look, pen, baseline, advance)
+			pen += advance
+
+## What is known of a letter of a line, or null when it is one that is not drawn.
+func _glyph_of(ts: TextServer, letter: Dictionary) -> Glyph:
+	var rid: RID = letter["font_rid"]
+	var index: int = letter["index"]
+	if index == 0 or not rid.is_valid():
+		return null
+	var known: Dictionary = font._glyphs.get_or_add(rid, {})
+	var px: int = letter["font_size"]
+	var key := (px << 32) | index
+	var glyph: Glyph = known.get(key)
+	if glyph == null:
+		glyph = _ask_glyph(ts, rid, Vector2i(px, 0), index)
+		known[key] = glyph
+	return glyph
+
+## The bucket for letters on the page that [param glyph] is on.
+func _bucket_on(glyph: Glyph) -> Bucket:
+	var page := glyph.page
+	if page.bucket == null:
+		page.bucket = _take_bucket(glyph.texture, glyph.atlas)
+		if page.count == 0:
+			_pages.append(page)
+		if not glyph.is_msdf:
+			_bitmap_atlases.append(glyph.texture)
+		_placing = true
+	return page.bucket
 
 ## Cuts the lines into pieces of one look each, for the text server to draw. For a text whose letters all come from the first
 ## page of the source font, and none of which hang over the end of a piece.
@@ -844,120 +906,190 @@ func _cut_by_look(starts: PackedInt32Array, ends: PackedInt32Array, looks: Array
 					_decorate(loose, look, start.x + span.x, start.y, span.y - span.x)
 
 ## Cuts the lines into pieces of one look and one page of an atlas each. The text server names the stretches of a line that
-## have one font, one direction and one tag, so little is asked of each letter. False when a text cannot be cut so, and is
-## drawn letter by letter: one with a font of bitmaps, whose letters the shader has to be told of, or with a letter that
-## belongs to two tags, or one that changes its shape in a word whose letters are on different pages.
+## have one font, one direction and one tag, so little is asked of each letter. A line that cannot be cut so is placed here,
+## letter by letter.
 func _cut_by_stretch(whole: String, shifting: bool, starts: PackedInt32Array, ends: PackedInt32Array, looks: Array[Look],
-		loose: Bucket) -> bool:
-	var ts := TextServerManager.get_primary_interface()
-	var source := font._source_rid()
-	var face := font._face_of(source)
-	# The text run that a stretch belongs to
-	var at := 0
+		loose: Bucket) -> void:
 	for line in _line_starts.size():
-		var rid := _para.get_line_rid(line)
-		var start := _line_starts[line]
-		var run_count := ts.shaped_get_run_count(rid)
-		# The letters of the line, for the writing that has to be read off them
-		var letters := []
-		# Nothing but spaces lies between the last piece and here, so that it can go on
-		var joined := false
-		# The stretch that ends where this one starts, its characters, its font, where it is, and where the piece it is in ended before it:
-		# 0 when that piece is this stretch alone, -1 when they cannot be told apart
-		var before := -1
-		var before_reach := Vector2i.ZERO
-		var before_face: MsdfFont.Face = null
-		var before_span := Vector2.ZERO
-		var before_end := 0.0
-		# What is underlined so far and goes on while the look does
-		var lined: Look = null
-		var lined_from := 0.0
-		var lined_to := 0.0
-		# How many characters the stretches have. A letter that two tags share is in none of them
-		var counted := 0
-		# In "abc", an Arabic word and "12", the number is written before the word, so "abc 12" is one stretch, and the word is
-		# inside it
-		var around := Vector2i.ZERO
-		# That stretch became more than one piece or a line of its own, which cannot be made to end before the word
-		var closed := false
+		var pieces := _piece_looks.size()
+		# What is under the line, which waits until the line is cut
+		var lined := []
+		if _cut_line(line, whole, shifting, starts, ends, looks, lined):
+			var start := _line_starts[line]
+			for stretch: Array in lined:
+				_decorate(loose, stretch[0], start.x + stretch[1], start.y, stretch[2] - stretch[1])
+		else:
+			_piece_lines.resize(pieces)
+			_piece_starts.resize(pieces)
+			_piece_spans.resize(pieces)
+			_piece_looks.resize(pieces)
+			_piece_pages.resize(pieces)
+			_place_line(line, looks, loose)
+
+## Cuts one line. False when it cannot be cut.
+func _cut_line(line: int, whole: String, shifting: bool, starts: PackedInt32Array, ends: PackedInt32Array, looks: Array[Look],
+		lined: Array) -> bool:
+	var ts := TextServerManager.get_primary_interface()
+	var face := font._source_face
+	var source := face.rid
+	var rid := _para.get_line_rid(line)
+	var start := _line_starts[line]
+	var of_line := _para.get_line_range(line)
+	var run_count := ts.shaped_get_run_count(rid)
+	var steps := run_count
+	# The letters of the line, for the writing that has to be read off them
+	var letters := []
+	# A letter that belongs to two tags is in none of the stretches. Such letters, and all of the line from left to right,
+	# in which they go by -1, -2 and so on
+	var holes: Array[Vector2i] = []
+	var order := PackedInt32Array()
+	var holed := false
+	# Letters of the source font may take shapes that are on another page than the letters by themselves
+	var split := shifting and face.has_pages()
+	if shifting and ends.size() > 1:
+		var length := 0
+		var outer := Vector2i.ZERO
 		for run in run_count:
 			var reach := ts.shaped_get_run_range(rid, run)
-			var inside := reach.x >= around.x and reach.y <= around.y
-			if not inside:
-				around = reach
-				closed = false
-				counted += reach.y - reach.x
-			var code := whole.unicode_at(reach.x)
-			if code == 0x2060 and reach.y - reach.x == 1:
-				continue
-			while at < ends.size() - 1 and ends[at] <= reach.x:
-				at += 1
+			if reach.x < outer.x or reach.y > outer.y:
+				outer = reach
+				length += reach.y - reach.x
+		if length != of_line.y - of_line.x:
+			holes = _find_holes(ts, rid, run_count, of_line)
+			order = _order_holes(ts, rid, run_count, holes)
+			steps = order.size()
+			holed = true
+	# The shader would not know a picture of a letter from here
+	var far := start.x < BOLD_SHIFT * -0.4 or start.y > BOLD_SHIFT * 0.4
+	# Nothing but spaces lies between the last piece and here, so that it can go on
+	var joined := false
+	# Whether there is a stretch that ends where this one starts, and which. Its characters, its font, where it is, and where
+	# the piece it is in ended before it: 0 when that piece is this stretch alone, -1 when they cannot be told apart
+	var beside := false
+	var before := 0
+	var before_reach := Vector2i.ZERO
+	var before_face: MsdfFont.Face = null
+	var before_span := Vector2.ZERO
+	var before_end := 0.0
+	# It was placed here, so there is no piece of it. And whether it ends with a letter that takes no room, once that is known
+	var before_placed := false
+	var before_word: MsdfFont.Word = null
+	# What is underlined so far and goes on while the look does
+	var under: Look = null
+	var under_from := 0.0
+	var under_to := 0.0
+	# How many characters the stretches have
+	var counted := 0
+	# In "abc", an Arabic word and "12", the number is written before the word, so "abc 12" is one stretch, and the word is
+	# inside it
+	var around := Vector2i.ZERO
+	# That stretch became more than one piece or a line of its own, which cannot be made to end before the word
+	var closed := false
+	for step in steps:
+		var run := step
+		if holed:
+			run = order[step]
+		var reach := ts.shaped_get_run_range(rid, run) if run >= 0 else holes[-1 - run]
+		var inside := reach.x >= around.x and reach.y <= around.y
+		if not inside:
+			around = reach
+			closed = false
+			counted += reach.y - reach.x
+		var code := whole.unicode_at(reach.x)
+		if code == 0x2060 and reach.y - reach.x == 1:
+			continue
+		# The text run that it belongs to
+		var at := 0
+		if ends.size() > 1:
+			at = mini(ends.bsearch(reach.x, false), ends.size() - 1)
 			while at > 0 and starts[at] > reach.x:
 				at -= 1
-			var look := looks[at]
-			var blank := code <= 0x20 and whole.substr(reach.x, reach.y - reach.x).strip_edges().is_empty()
-			if blank and not look.decorated and not inside and not shifting:
-				continue
+		var look := looks[at]
+		var blank := code <= 0x20 and (reach.y - reach.x == 1 or whole.substr(reach.x, reach.y - reach.x).strip_edges().is_empty())
+		if blank and not look.decorated and not inside and (code == 0x20 or not shifting):
+			# Letters on either side of a space do not meet
+			beside = false
+			continue
+		# Its letters are placed here, or some of them: how it is drawn is read off its letters
+		var by_part := run < 0
+		var number := MsdfFont.Face.NOWHERE
+		var word: MsdfFont.Word = null
+		if run < 0:
+			face = font._source_face
+		else:
 			var face_rid := ts.shaped_get_run_font_rid(rid, run)
 			if not face_rid.is_valid():
 				# A picture, or a character that no font has, for which the text server would draw a box
 				if inside:
 					return false
 				joined = false
-				before = -1
+				beside = false
 				continue
 			if face.rid != face_rid:
 				face = font._face_of(face_rid)
-			if not face.is_msdf:
-				return false
-			var number := MsdfFont.Face.NOWHERE
 			if not blank:
-				var changing := shifting and _changes_shape(code)
-				if face_rid == source or not changing:
-					number = face.page_of_text(whole.substr(reach.x, reach.y - reach.x))
-				if changing and number < 0:
-					number = _word_at(ts, rid, run, whole, face, letters).page
-				if number == MsdfFont.Face.SEVERAL \
-						and (changing or ts.shaped_get_run_direction(rid, run) == TextServer.DIRECTION_RTL):
-					return false
-			var span := Vector2(-1.0, -1.0)
-			if run_count > 1 or look.decorated or number == MsdfFont.Face.SEVERAL:
-				span = _where(ts, rid, reach.x, reach.y)
-				if span.y <= span.x:
-					# Nothing to see, or an accent with no letter under it
-					for i in range(reach.x, reach.y if shifting else reach.x):
-						if _is_mark(whole.unicode_at(i)):
-							return false
-					continue
-				if inside:
-					# The stretch around it ends here, not where its last character does
-					if closed:
+				if not face.is_msdf:
+					if far:
 						return false
-					if not _piece_lines.is_empty() and _piece_lines[-1] == line:
-						_piece_spans[-1].y = minf(_piece_spans[-1].y, span.x + 0.05)
-					lined_to = minf(lined_to, span.x)
-				if look.decorated:
-					if look == lined and absf(span.x - lined_to) < 0.05:
-						lined_to = span.y
-					else:
-						if lined != null:
-							_decorate(loose, lined, start.x + lined_from, start.y, lined_to - lined_from)
-						lined = look
-						lined_from = span.x
-						lined_to = span.y
-			if number == MsdfFont.Face.NOWHERE:
-				# Letters on either side of a space do not meet. A tab has no width here
-				if span.y > span.x + 0.1:
-					before = -1
+					by_part = not face.is_bitmap
+				if not by_part:
+					var changing := shifting and _changes_shape(code)
+					if not changing or (face_rid == source and not split):
+						number = face.page_of_text(whole.substr(reach.x, reach.y - reach.x))
+					if changing and number < 0:
+						word = _word_at(ts, rid, run, reach, whole, face, letters, false)
+						number = word.page
+					by_part = number == MsdfFont.Face.SEVERAL \
+							and (changing or ts.shaped_get_run_direction(rid, run) == TextServer.DIRECTION_RTL)
+					if by_part and face.is_bitmap:
+						return false
+		var span := Vector2(-1.0, -1.0)
+		if steps > 1 or look.decorated or by_part or number == MsdfFont.Face.SEVERAL:
+			span = _where(ts, rid, reach.x, reach.y)
+			if span.y <= span.x:
+				# Nothing to see, or an accent with no letter under it
+				if run < 0:
+					return false
+				for i in range(reach.x, reach.y if shifting else reach.x):
+					if _is_mark(whole.unicode_at(i)):
+						return false
 				continue
-			var last := _piece_lines.size() - 1
-			var page: MsdfFont.Page = face.page(number) if number >= 0 else null
-			joined = joined and _piece_pages[last] == page and _piece_looks[last] == look
-			# A letter that takes no room lies on the line between two stretches, and the text server would draw it with both. So
-			# the one that it does not belong to gets a line of its own, unless they are one piece
-			var alone := shifting and before >= 0 and _hangs(ts, rid, before, whole, before_face, letters, false)
-			var hangs := shifting and before >= 0 and _hangs(ts, rid, run, whole, face, letters, true)
-			if hangs and not joined:
+			if inside:
+				# The stretch around it ends here, not where its last character does
+				if closed:
+					return false
+				if not _piece_lines.is_empty() and _piece_lines[-1] == line:
+					_piece_spans[-1].y = minf(_piece_spans[-1].y, span.x + 0.05)
+				under_to = minf(under_to, span.x)
+			if look.decorated:
+				if look == under and absf(span.x - under_to) < 0.05:
+					under_to = span.y
+				else:
+					if under != null:
+						lined.append([under, under_from, under_to])
+					under = look
+					under_from = span.x
+					under_to = span.y
+		if number == MsdfFont.Face.NOWHERE and not by_part:
+			# A tab has no width here
+			if span.y > span.x + 0.1:
+				beside = false
+			continue
+		if by_part and (word == null or not _is_letter(code)):
+			word = _word_at(ts, rid, run, reach, whole, face, letters, not _is_letter(code))
+		var last := _piece_lines.size() - 1
+		var page: MsdfFont.Page = face.page(number) if number >= 0 else null
+		joined = joined and _piece_pages[last] == page and _piece_looks[last] == look
+		# A letter that takes no room lies on the line between two stretches, and the text server would draw it with both. So
+		# the one that it does not belong to gets a line of its own, unless they are one piece or it is placed here
+		var alone := false
+		if shifting:
+			var hangs := false
+			if beside:
+				alone = before_word.hangs_right if before_word != null \
+						else _hangs(ts, rid, before, before_reach, whole, before_face, letters, false)
+				hangs = word.hangs_left if word != null else _hangs(ts, rid, run, reach, whole, face, letters, true)
+			if hangs and not joined and not before_placed:
 				if inside or closed or before_end < 0.0:
 					return false
 				if before_end > 0.0:
@@ -966,46 +1098,196 @@ func _cut_by_stretch(whole: String, shifting: bool, starts: PackedInt32Array, en
 					last += 1
 				if not _set_apart(last, before_reach):
 					return false
+			beside = true
 			before = run
 			before_reach = reach
 			before_face = face
+			before_word = word
 			before_span = span
 			before_end = (-1.0 if alone or hangs else _piece_spans[last].y) if joined else 0.0
+			before_placed = by_part
 			alone = alone and not joined
-			if page == null:
-				if alone:
-					return false
-				before_reach.x = _cut_by_page(line, start, whole, shifting, reach, face, look, span)
-				if before_reach.x < 0:
+		if by_part:
+			var px := int(roundf(look.size))
+			if run < 0:
+				# The accents of a letter under several tags have the sizes of theirs
+				for i in range(at + 1, starts.size()):
+					if starts[i] >= reach.y:
+						break
+					px = px * 4096 + int(roundf(looks[i].size))
+			for part: Part in _parts_of(ts, rid, run, reach, whole, word, px, letters,
+					alone or run < 0 or not face.is_msdf):
+				if part.page != null:
+					_add_piece(line, start, look, part.page, Vector2(span.x + part.from, span.x + part.to), part.count)
+				else:
+					for on in part.letters:
+						if far and not on.glyph.is_msdf:
+							return false
+						_add_letters(on, look, Vector2(start.x + span.x, start.y))
+				before_placed = part.page == null
+				before_reach = part.reach
+			closed = true
+			joined = false
+			continue
+		if page == null:
+			if alone:
+				return false
+			before_reach.x = _cut_by_page(line, start, whole, shifting, reach, face, look, span)
+			if before_reach.x < 0:
+				return false
+			closed = true
+			joined = false
+			continue
+		if joined:
+			_piece_spans[last].y = span.y + 0.05
+			page.count += reach.y - reach.x
+		else:
+			_add_piece(line, start, look, page, span, reach.y - reach.x)
+			if alone:
+				if not _set_apart(last + 1, reach):
 					return false
 				closed = true
-				joined = false
-				continue
-			if joined:
-				_piece_spans[last].y = span.y + 0.05
-				page.count += reach.y - reach.x
-			else:
-				_add_piece(line, start, look, page, span, reach.y - reach.x)
-				if alone:
-					if not _set_apart(last + 1, reach):
-						return false
-					closed = true
-			joined = not closed
-		var of_line := _para.get_line_range(line)
-		if counted != of_line.y - of_line.x:
-			return false
-		if lined != null:
-			_decorate(loose, lined, start.x + lined_from, start.y, lined_to - lined_from)
-	# The page with the most letters goes first
-	var most := 0
-	for i in range(1, _pages.size()):
-		if _pages[i].count > _pages[most].count:
-			most = i
-	if most > 0:
-		_pages.push_front(_pages.pop_at(most))
-	for page in _pages:
-		page.count = 0
+		joined = not closed
+	if counted != of_line.y - of_line.x:
+		return false
+	if under != null:
+		lined.append([under, under_from, under_to])
 	return true
+
+## The letters of a line that are in none of the stretches the text server names, each by its characters.
+static func _find_holes(ts: TextServer, rid: RID, run_count: int, of_line: Vector2i) -> Array[Vector2i]:
+	var ranges: Array[Vector2i] = []
+	for run in run_count:
+		ranges.append(ts.shaped_get_run_range(rid, run))
+	ranges.sort()
+	var holes: Array[Vector2i] = []
+	var to := of_line.x
+	ranges.append(Vector2i(of_line.y, of_line.y))
+	for reach in ranges:
+		while to < reach.x:
+			var next := clampi(ts.shaped_text_next_grapheme_pos(rid, to), to + 1, reach.x)
+			holes.append(Vector2i(to, next))
+			to = next
+		to = maxi(to, reach.y)
+	return holes
+
+## The stretches of a line and the holes between them from left to right, the holes as -1, -2 and so on.
+static func _order_holes(ts: TextServer, rid: RID, run_count: int, holes: Array[Vector2i]) -> PackedInt32Array:
+	var order := PackedInt32Array(range(run_count))
+	for i in holes.size():
+		var x := _where(ts, rid, holes[i].x, holes[i].y).x
+		var place := 0
+		while place < order.size():
+			var other := order[place]
+			var reach := ts.shaped_get_run_range(rid, other) if other >= 0 else holes[-1 - other]
+			if _where(ts, rid, reach.x, reach.y).x > x - 0.01:
+				break
+			place += 1
+		order.insert(place, -1 - i)
+	return order
+
+## A stretch of letters between two spaces that is drawn in one go: by the text server when they are all on one page, and
+## letter by letter if not.
+class Part:
+	## Where it is, from the left end of the stretch that it is a part of, and its characters.
+	var from := 0.0
+	var to := 0.0
+	var reach := Vector2i.ZERO
+	## The page that all of it is on, or null if it is placed letter by letter.
+	var page: MsdfFont.Page = null
+	var count := 0
+	## Its letters, those of each page together.
+	var letters: Array[Letters] = []
+
+## Letters that are drawn one by one from the same page, from the left end of their stretch on the baseline.
+class Letters:
+	## One of them.
+	var glyph: Glyph
+	## Where they go, and where they are in the atlas.
+	var rects: Array[Rect2] = []
+	var regions: Array[Rect2] = []
+
+	func draw(item: RID, at: Vector2, tint: Color, distance_range: float) -> void:
+		var texture := glyph.texture
+		if glyph.is_msdf:
+			for i in rects.size():
+				var rect := rects[i]
+				rect.position += at
+				RenderingServer.canvas_item_add_msdf_texture_rect_region(item, rect, texture, regions[i], tint, 0,
+						distance_range, 1.0)
+			return
+		for i in rects.size():
+			var rect := rects[i]
+			rect.position += at
+			if glyph.snaps:
+				rect.position = Vector2(floorf(rect.position.x + glyph.bias), floorf(rect.position.y))
+			RenderingServer.canvas_item_add_texture_rect_region(item, rect, texture, regions[i], tint, false, false)
+
+## How to draw a stretch whose letters are on several pages, from left to right, at the size [param px]. With [param apart]
+## every letter is placed here.
+func _parts_of(ts: TextServer, rid: RID, run: int, reach: Vector2i, whole: String, word: MsdfFont.Word, px: int,
+		letters: Array, apart: bool) -> Array:
+	var key := px * 2 + int(apart)
+	var known: Variant = word.parts.get(key)
+	if known != null:
+		return known
+	if letters.is_empty():
+		letters.append_array(ts.shaped_text_get_glyphs(rid))
+	var ends := _letters_of(ts, rid, run, reach, letters)
+	var parts := []
+	var part: Part = null
+	var pen := 0.0
+	for i in range(ends.x, ends.y + 1):
+		var letter: Dictionary = letters[i]
+		var from: int = letter["start"]
+		var to: int = letter["end"]
+		var advance: float = letter["advance"]
+		if to - from == 1 and whole.unicode_at(from) == 0x20:
+			part = null
+			pen += advance
+			continue
+		if part == null:
+			part = Part.new()
+			part.from = pen
+			part.reach = Vector2i(from, to)
+			parts.append(part)
+		part.reach = Vector2i(mini(part.reach.x, from), maxi(part.reach.y, to))
+		var glyph := _glyph_of(ts, letter)
+		if glyph != null and glyph.drawn == QUAD:
+			var on := 0
+			while on < part.letters.size() and part.letters[on].glyph.page != glyph.page:
+				on += 1
+			if on == part.letters.size():
+				var made := Letters.new()
+				made.glyph = glyph
+				part.letters.append(made)
+			var nudge: Vector2 = letter["offset"]
+			part.letters[on].rects.append(Rect2(glyph.rect.position + nudge + Vector2(pen, 0.0), glyph.rect.size))
+			part.letters[on].regions.append(glyph.region)
+			part.count += 1
+		pen += advance
+		part.to = pen
+	if not apart:
+		var kept := []
+		var last: Part = null
+		for each: Part in parts:
+			if each.letters.is_empty():
+				continue
+			if each.letters.size() == 1:
+				each.page = each.letters[0].glyph.page
+				if last != null and last.page == each.page:
+					# The text server draws nothing for the space between them
+					last.to = each.to
+					last.reach = Vector2i(mini(last.reach.x, each.reach.x), maxi(last.reach.y, each.reach.y))
+					last.count += each.count
+					continue
+			kept.append(each)
+			last = each
+		parts = kept
+	if word.parts.size() >= MOST_SIZES:
+		word.parts.clear()
+	word.parts[key] = parts
+	return parts
 
 ## Cuts a stretch whose letters are on different pages where the page changes. For writing that goes from left to right and
 ## whose letters keep their shape. Gives the character that the last piece starts with, or -1 if it cannot be cut so.
@@ -1043,6 +1325,18 @@ func _add_piece(line: int, start: Vector2, look: Look, page: MsdfFont.Page, span
 		_pages.append(page)
 	page.count += letters
 
+func _add_letters(letters: Letters, look: Look, at: Vector2) -> void:
+	var page := letters.glyph.page
+	_piece_lines.append(LETTERS)
+	_piece_starts.append(at)
+	_piece_looks.append(look)
+	_piece_pages.append(page)
+	_piece_spans.append(Vector2(_letters.size(), 0.0))
+	_letters.append(letters)
+	if page.count == 0:
+		_pages.append(page)
+	page.count += letters.rects.size()
+
 ## Makes a piece of one stretch a line of its own, so that nothing of the letters next to it is drawn with it.
 func _set_apart(piece: int, reach: Vector2i) -> bool:
 	# It was, for the letters on its other side
@@ -1068,11 +1362,10 @@ func _clear_pieces() -> void:
 	_piece_starts.clear()
 	_piece_spans.clear()
 	_piece_looks.clear()
+	_pages.clear()
 	if not _piece_pages.is_empty():
 		_piece_pages.clear()
-		for page in _pages:
-			page.count = 0
-		_pages.clear()
+		_letters.clear()
 		_free_own_lines()
 
 func _free_own_lines() -> void:
@@ -1098,21 +1391,76 @@ static func _splits_a_letter(ts: TextServer, rid: RID, at: int, x: float) -> boo
 	return x > edge.x + 0.02 and x < edge.y - 0.02
 
 ## Whether a stretch of a line starts, or ends, with a letter that takes no room.
-static func _hangs(ts: TextServer, rid: RID, run: int, whole: String, face: MsdfFont.Face, letters: Array, left: bool) -> bool:
-	var reach := ts.shaped_get_run_range(rid, run)
-	for i in range(reach.x, reach.y):
-		var code := whole.unicode_at(i)
-		if _changes_shape(code) or _is_mark(code):
-			# An accent on a sign, such as "!", may go before or after it: signs follow the writing around them
-			var fresh := not _changes_shape(whole.unicode_at(reach.x)) or not _changes_shape(whole.unicode_at(reach.y - 1))
-			var word := _word_at(ts, rid, run, whole, face, letters, fresh)
-			return word.hangs_left if left else word.hangs_right
-	return false
+func _hangs(ts: TextServer, rid: RID, run: int, reach: Vector2i, whole: String, face: MsdfFont.Face, letters: Array,
+		left: bool) -> bool:
+	# Most start and end with letters that no accent and no change of shape comes into
+	if _is_simple(whole.unicode_at(reach.x)) and _is_simple(whole.unicode_at(reach.y - 1)) \
+			and (reach.y - reach.x == 1 or not _is_mark(whole.unicode_at(reach.x + 1))):
+		return false
+	var code := whole.unicode_at(reach.x)
+	if _changes_shape(code) and _changes_shape(whole.unicode_at(reach.y - 1)):
+		# All of it is one writing, whose accents stay on its letters
+		var whole_word := _word_at(ts, rid, run, reach, whole, face, letters, false)
+		return whole_word.hangs_left if left else whole_word.hangs_right
+	# The letter at that end: its first character, and whether there is an accent on it
+	var at := reach.x
+	var marked := false
+	if left != (ts.shaped_get_run_direction(rid, run) == TextServer.DIRECTION_RTL):
+		while at < reach.y - 1 and _is_unseen(whole.unicode_at(at)):
+			at += 1
+		marked = _is_mark(whole.unicode_at(at)) or (at + 1 < reach.y and _is_mark(whole.unicode_at(at + 1)))
+	else:
+		at = reach.y - 1
+		while at > reach.x and _is_unseen(whole.unicode_at(at)):
+			at -= 1
+		while at > reach.x and _is_mark(whole.unicode_at(at)):
+			marked = true
+			at -= 1
+		marked = marked or _is_mark(whole.unicode_at(at))
+	code = whole.unicode_at(at)
+	if not marked and not _changes_shape(code):
+		return false
+	# An accent on a sign, such as "!", may go before or after it: signs follow the writing around them
+	var word := _word_at(ts, rid, run, reach, whole, face, letters, not _is_letter(code))
+	return word.hangs_left if left else word.hangs_right
 
-static func _word_at(ts: TextServer, rid: RID, run: int, whole: String, face: MsdfFont.Face, letters: Array,
-		fresh := false) -> MsdfFont.Word:
-	var reach := ts.shaped_get_run_range(rid, run)
-	return face.word(whole.substr(reach.x, reach.y - reach.x), rid, ts.shaped_get_run_glyph_range(rid, run), letters, fresh)
+## What is known of a stretch of a line, or of a hole between them, for which [param run] is negative. With [param fresh] it is
+## read off its letters again.
+func _word_at(ts: TextServer, rid: RID, run: int, reach: Vector2i, whole: String, face: MsdfFont.Face, letters: Array,
+		fresh: bool) -> MsdfFont.Word:
+	# Letters take their shape from those next to them too, up to the next space
+	var from := reach.x
+	if whole.unicode_at(from) > 0x20:
+		while from > 0 and reach.x - from < 8 and whole.unicode_at(from - 1) > 0x20:
+			from -= 1
+	var to := reach.y
+	if whole.unicode_at(to - 1) > 0x20:
+		while to < whole.length() and to - reach.y < 8 and whole.unicode_at(to) > 0x20:
+			to += 1
+	# Which part of that it is, and how it is written
+	var kind := 3 if run < 0 else ts.shaped_get_run_direction(rid, run)
+	var key := whole.substr(from, to - from) + String.chr(0x100 + (reach.x - from) * 64 + (to - reach.y) * 4 + kind) + language
+	var word := face.known_word(key) if not fresh else null
+	if word == null:
+		if letters.is_empty():
+			letters.append_array(ts.shaped_text_get_glyphs(rid))
+		var ends := _letters_of(ts, rid, run, reach, letters)
+		word = face.learn_word(key, letters, ends.x, ends.y, run < 0)
+	return word
+
+## The first and the last letter of a stretch of a line, or of a hole between them, among those of the line.
+static func _letters_of(ts: TextServer, rid: RID, run: int, reach: Vector2i, letters: Array) -> Vector2i:
+	if run >= 0:
+		var ends := ts.shaped_get_run_glyph_range(rid, run)
+		# With the accents of the last
+		return Vector2i(ends.x, ends.y + maxi(letters[ends.y]["count"], 1) - 1)
+	var first := 0
+	while first < letters.size() - 1 and (letters[first]["start"] < reach.x or letters[first]["start"] >= reach.y):
+		first += 1
+	var last := first
+	while last < letters.size() - 1 and letters[last + 1]["start"] >= reach.x and letters[last + 1]["start"] < reach.y:
+		last += 1
+	return Vector2i(first, last)
 
 ## Whether a text has accents and the like, which become one letter with what is before them, or writing whose letters change
 ## their shape, at all. Most have not.
@@ -1133,6 +1481,20 @@ static func _is_mark(code: int) -> bool:
 			_mark = RegEx.create_from_string("\\p{M}")
 		_marks[code] = _mark.search(String.chr(code)) != null
 	return _marks[code]
+
+## A Latin letter, a digit, a sign or a space, with nothing in it that depends on what is next to it.
+static func _is_simple(code: int) -> bool:
+	return code >= 0x20 and code < 0x300 and code != 0xAD
+
+## A character that draws nothing and takes no room.
+static func _is_unseen(code: int) -> bool:
+	return code < 0x20 or code == 0xAD or (code >= 0x200B and code < 0x2070 and (code < 0x2010 or code >= 0x2060 \
+			or (code >= 0x2028 and code < 0x202F))) or code == 0xFEFF
+
+## A letter, which belongs to one writing, rather than a digit or a sign.
+static func _is_letter(code: int) -> bool:
+	return (code >= 0x41 and code <= 0x5A) or (code >= 0x61 and code <= 0x7A) or (code >= 0xC0 \
+			and TextServerManager.get_primary_interface().is_valid_letter(code))
 
 ## A character of SHAPED.
 static func _changes_shape(code: int) -> bool:
@@ -1164,12 +1526,16 @@ class Glyph:
 	## part of the atlas coordinate (see _code)
 	var lift: float
 	var is_msdf: bool
+	var page: MsdfFont.Page
+	## The picture of a letter at its own size starts on a whole pixel, the one that it reaches when bias is added to its x.
+	var snaps := false
+	var bias := 0.0
 
 const QUAD := 0
 const SPACE := 1
 const NOTHING := 2
 
-static func _ask_glyph(ts: TextServer, font_rid: RID, size_key: Vector2i, index: int) -> Glyph:
+func _ask_glyph(ts: TextServer, font_rid: RID, size_key: Vector2i, index: int) -> Glyph:
 	var glyph := Glyph.new()
 	var extent: Vector2 = ts.font_get_glyph_size(font_rid, size_key, index)
 	if extent.x <= 0.0 or extent.y <= 0.0:
@@ -1184,9 +1550,29 @@ static func _ask_glyph(ts: TextServer, font_rid: RID, size_key: Vector2i, index:
 	glyph.rect = Rect2(ts.font_get_glyph_offset(font_rid, size_key, index), extent)
 	glyph.region = ts.font_get_glyph_uv_rect(font_rid, size_key, index)
 	glyph.lift = 2.0 * glyph.atlas.x
-	glyph.is_msdf = ts.font_is_multichannel_signed_distance_field(font_rid)
+	var face := font._face_of(font_rid)
+	glyph.is_msdf = face.is_msdf
+	var number := ts.font_get_glyph_texture_idx(font_rid, size_key, index)
+	glyph.page = face.page(number) if face.is_msdf or face.is_bitmap else face.page_at_size(number, size_key.x)
+	if not face.is_msdf and ts.font_get_fixed_size(font_rid) > 0 and is_equal_approx(ts.font_get_scale(font_rid, size_key.x), 1.0):
+		glyph.snaps = true
+		glyph.bias = _bias_of(ts, font_rid, size_key.x)
 	glyph.drawn = QUAD
 	return glyph
+
+## What the text server adds to where a picture of a letter starts, before it takes the whole pixel.
+static func _bias_of(ts: TextServer, font_rid: RID, px: int) -> float:
+	var fixed := ts.font_get_fixed_size(font_rid)
+	if fixed > 0:
+		px = fixed
+	var way := ts.font_get_subpixel_positioning(font_rid)
+	if way == TextServer.SUBPIXEL_POSITIONING_ONE_QUARTER or (way == TextServer.SUBPIXEL_POSITIONING_AUTO \
+			and px <= TextServer.SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE):
+		return 0.125
+	if way == TextServer.SUBPIXEL_POSITIONING_ONE_HALF or (way == TextServer.SUBPIXEL_POSITIONING_AUTO \
+			and px <= TextServer.SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE):
+		return 0.25
+	return 0.0
 
 ## A letter on [param page], or without one the "0" of the font, for the atlas it is in: the texture exists only once a letter
 ## has been baked. null when there is none.
@@ -1203,7 +1589,8 @@ func _any_letter(base_font: Font, page: MsdfFont.Page) -> Glyph:
 		if rids.is_empty():
 			return null
 		rid = rids[0]
-		index = ts.font_get_glyph_index(rid, px, "0".unicode_at(0), 0)
+		if ts.font_has_char(rid, "0".unicode_at(0)):
+			index = ts.font_get_glyph_index(rid, px, "0".unicode_at(0), 0)
 	if index == 0:
 		return null
 	var known: Dictionary = font._glyphs.get_or_add(rid, {})
@@ -1213,13 +1600,13 @@ func _any_letter(base_font: Font, page: MsdfFont.Page) -> Glyph:
 	return known[key]
 
 ## The lean of italic letters by [param slant] about the line at [param about], under its number in _leans.
-func _lean_id(ids: Dictionary, slant: float, about: float) -> int:
+func _lean_id(slant: float, about: float) -> int:
 	var key := Vector2(slant, about)
-	var id: int = ids.get(key, 0)
+	var id: int = _lean_ids.get(key, 0)
 	if id == 0:
 		id = _leans.size()
 		_leans.append(Transform2D(Vector2(1.0, 0.0), Vector2(-slant, 1.0), Vector2(slant * about, 0.0)))
-		ids[key] = id
+		_lean_ids[key] = id
 	return id
 
 ## How a run of text looks, worked out once for the run rather than once for each of its letters.
@@ -1389,15 +1776,26 @@ func _vertical_shift() -> Vector2:
 static func _code(kind: float, bold: float) -> float:
 	return kind + 5.0 * bold
 
+## Puts the page with the most letters first. Its shadows are the last ones, so that they and its letters are one batch; the
+## page of a bitmap font has none, and goes first only in a text without a shadow.
+func _sort_pages() -> void:
+	var first := 0
+	var most := 0
+	for i in _pages.size():
+		var page := _pages[i]
+		if page.count > most and not (page.is_bitmap and shadow_color.a > 0.0):
+			most = page.count
+			first = i
+		page.count = 0
+	if first > 0:
+		_pages.push_front(_pages.pop_at(first))
+
 ## Puts the quads in the order they are drawn. All shadows go under all letters, and quads that share an atlas go together,
 ## because a change of atlas starts a new draw call. Underlines and pictures sample nothing from the atlas, so they take the
 ## one most letters use and go with them. In a text of nothing else they take the atlas of its font, so it still shares a
 ## draw call with other texts in that font.
-func _order(buckets: Array[Bucket], loose: Bucket, base_font: Font) -> void:
-	var fill: Bucket = null
-	for bucket in buckets:
-		if fill == null or bucket.rects.size() > fill.rects.size():
-			fill = bucket
+func _order(loose: Bucket, base_font: Font) -> void:
+	var fill: Bucket = _pages[0].bucket if not _pages.is_empty() else null
 	var fill_texture := RID()
 	var atlas := Vector2.ONE
 	if fill != null:
@@ -1408,43 +1806,36 @@ func _order(buckets: Array[Bucket], loose: Bucket, base_font: Font) -> void:
 		if letter != null and letter.drawn == QUAD:
 			fill_texture = letter.texture
 			atlas = letter.atlas
+			if not letter.is_msdf and not fill_texture in _bitmap_atlases:
+				_bitmap_atlases.append(fill_texture)
 	# The regions of underlines and pictures, in 0..1 so far, become texels of the atlas they go with
 	if fill_texture.is_valid():
 		for i in loose.regions.size():
 			var region := loose.regions[i]
 			loose.regions[i] = Rect2(region.position * atlas, region.size * atlas)
-	# Most texts are letters from one atlas, upright, with no shadow. Their quads are already in order, and the bucket's
-	# arrays are taken as they are
-	if buckets.size() == 1 and fill.shadow_rects.is_empty() and not fill.leaned:
-		var spare_rects := _rects
-		var spare_regions := _regions
-		var spare_tints := _tints
-		_rects = fill.rects
-		_regions = fill.regions
-		_tints = fill.tints
-		fill.rects = spare_rects
-		fill.regions = spare_regions
-		fill.tints = spare_tints
-		_extend_run(_rects.size(), fill_texture, 0)
+	_first_run = 0
+	if not _placing:
 		_add_run(loose.rects, loose.regions, loose.tints, loose.leans, false, fill_texture)
 		return
-	var order: Array[Bucket] = []
-	for bucket in buckets:
-		if bucket == fill:
-			order.push_front(bucket)
-		else:
-			order.append(bucket)
-	for bucket in order:
-		_add_run(bucket.shadow_rects, bucket.shadow_regions, bucket.shadow_tints, bucket.shadow_leans, bucket.leaned,
-				bucket.texture)
-	var loose_left := not loose.rects.is_empty()
-	for bucket in order:
-		_add_run(bucket.rects, bucket.regions, bucket.tints, bucket.leans, bucket.leaned, bucket.texture)
-		if bucket == fill and loose_left:
+	for i in range(_pages.size() - 1, -1, -1):
+		var bucket: Bucket = _pages[i].bucket
+		if bucket != null:
+			_add_run(bucket.shadow_rects, bucket.shadow_regions, bucket.shadow_tints, bucket.shadow_leans, bucket.leaned,
+					bucket.texture)
+		_end_slot()
+	for page in _pages:
+		var bucket: Bucket = page.bucket
+		if bucket != null:
+			_add_run(bucket.rects, bucket.regions, bucket.tints, bucket.leans, bucket.leaned, bucket.texture)
+			page.bucket = null
+			_give_back(bucket)
+		if _run_slots.size() == _pages.size():
 			_add_run(loose.rects, loose.regions, loose.tints, loose.leans, false, fill_texture)
-			loose_left = false
-	if loose_left:
-		_add_run(loose.rects, loose.regions, loose.tints, loose.leans, false, fill_texture)
+		_end_slot()
+
+func _end_slot() -> void:
+	_first_run = _run_ends.size()
+	_run_slots.append(_first_run)
 
 ## Adds quads that draw from one atlas to what _draw hands the rendering server, in runs that split where the lean changes.
 func _add_run(rects: Array[Rect2], regions: Array[Rect2], tints: PackedColorArray, leans: PackedInt32Array, leaned: bool,
@@ -1468,7 +1859,7 @@ func _add_run(rects: Array[Rect2], regions: Array[Rect2], tints: PackedColorArra
 ## Ends the last run at [param end] when it has this atlas and lean, or starts a new one.
 func _extend_run(end: int, texture: RID, lean: int) -> void:
 	var last := _run_ends.size() - 1
-	if last >= 0 and _run_textures[last] == texture and _run_leans[last] == lean:
+	if last >= _first_run and _run_textures[last] == texture and _run_leans[last] == lean:
 		_run_ends[last] = end
 	else:
 		_run_ends.append(end)
