@@ -23,8 +23,8 @@
 
 고도 4.8 이상이 필요합니다.
 
-1. `addons/zaffre_soft_mask`와 `addons/zaffre_msdf_text`를 프로젝트의 `addons` 폴더에 복사합니다. 하나만 가져가도 됩니다.
-2. **프로젝트 > 프로젝트 설정 > 플러그인**에서 복사한 것을 켭니다.
+1. [최신 릴리스](https://github.com/zaffre001/godot-softmask-msdf/releases/latest)에서 zip을 받아 프로젝트에 풉니다. 파일은 `addons`에 들어갑니다. 하나만 가져가도 됩니다. 이 저장소의 `addons/zaffre_soft_mask`와 `addons/zaffre_msdf_text`를 프로젝트의 `addons` 폴더에 복사해도 됩니다.
+2. **프로젝트 > 프로젝트 설정 > 플러그인**에서 넣은 것을 켭니다.
 
 폴더 이름은 그대로 두세요. 텍스트 셰이더는 `res://addons/zaffre_soft_mask/shaders/soft_mask.gdshaderinc`를 그 경로로 찾으며, 이름이 다르면 마스크를 찾지 못합니다.
 

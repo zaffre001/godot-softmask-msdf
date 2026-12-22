@@ -23,8 +23,8 @@ Both addons pass their tests on all three renderers, but only on a software GPU,
 
 You need Godot 4.8 or newer.
 
-1. Copy `addons/zaffre_soft_mask` and `addons/zaffre_msdf_text` into the `addons` folder of your project. Take either one or both.
-2. In **Project > Project Settings > Plugins**, turn on the ones you copied.
+1. Download the zips from the [latest release](https://github.com/zaffre001/godot-softmask-msdf/releases/latest) and extract them into your project; the files go to `addons`. Take either one or both. Or copy `addons/zaffre_soft_mask` and `addons/zaffre_msdf_text` from this repository into the `addons` folder of your project.
+2. In **Project > Project Settings > Plugins**, turn on the ones you added.
 
 Keep the folder names. The text shader asks for `res://addons/zaffre_soft_mask/shaders/soft_mask.gdshaderinc` by that path, and finds no mask under another name.
 
